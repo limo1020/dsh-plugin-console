@@ -15,13 +15,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 
-import type {
-  AppSettings,
-  ThemeSpec,
-  WallpaperAdjust,
-  WallpaperPalette,
-  WallpaperRef
-} from '../../shared/types'
+import type { AppSettings, ThemeSpec } from '../../shared/types'
 import { DEFAULT_SETTINGS } from '../../shared/ipc'
 
 /* ------------------------------------------------------------------ *
@@ -98,62 +92,6 @@ function asHex(v: unknown, dflt: string): string {
   return /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(s) ? s : dflt
 }
 
-function normalizeAdjust(raw: unknown): WallpaperAdjust {
-  const o = isPlainObject(raw) ? raw : {}
-  const d = DEFAULT_SETTINGS.wallpaperAdjust
-  return {
-    brightness: asNum(o.brightness, d.brightness, 0.2, 2),
-    saturation: asNum(o.saturation, d.saturation, 0, 2),
-    contrast: asNum(o.contrast, d.contrast, 0.2, 2),
-    blur: asNum(o.blur, d.blur, 0, 64),
-    scale: asNum(o.scale, d.scale, 1, 3),
-    offsetX: asNum(o.offsetX, d.offsetX, -1, 1),
-    offsetY: asNum(o.offsetY, d.offsetY, -1, 1),
-    maskDark: asNum(o.maskDark, d.maskDark, 0, 1),
-    maskLight: asNum(o.maskLight, d.maskLight, 0, 1)
-  }
-}
-
-function normalizePalette(raw: unknown): WallpaperPalette | null {
-  if (!isPlainObject(raw)) return null
-  const o = raw
-  const hex = (v: unknown): string => (/^#[0-9a-f]{6}$/i.test(typeof v === 'string' ? v : '') ? (v as string) : '#808080')
-  const unit = (v: unknown): number => asNum(v, 0.5, 0, 1)
-  return {
-    dominant: hex(o.dominant),
-    secondary: hex(o.secondary),
-    lightest: hex(o.lightest),
-    darkest: hex(o.darkest),
-    luma: unit(o.luma),
-    p10: unit(o.p10),
-    p50: unit(o.p50),
-    p90: unit(o.p90),
-    saturation: unit(o.saturation),
-    detail: unit(o.detail),
-    suggestedMode: asEnum(o.suggestedMode, ['dark', 'light'] as const, 'dark')
-  }
-}
-
-/** 壁纸引用：path 是必须的（没有落盘路径的引用没有意义），其余可缺 */
-function normalizeWallpaperRef(raw: unknown): WallpaperRef | null {
-  if (!isPlainObject(raw)) return null
-  const o = raw
-  const path = asString(o.path, '')
-  if (!path) return null
-  const id = asString(o.id, '')
-  return {
-    id: id || `wp-${Date.now().toString(36)}`,
-    name: asString(o.name, '未命名壁纸'),
-    path,
-    thumbPath: asNullableString(o.thumbPath, null),
-    palette: normalizePalette(o.palette),
-    width: typeof o.width === 'number' && Number.isFinite(o.width) ? Math.round(o.width) : null,
-    height: typeof o.height === 'number' && Number.isFinite(o.height) ? Math.round(o.height) : null,
-    kind: asEnum(o.kind, ['image', 'animated'] as const, 'image'),
-    addedAt: asNum(o.addedAt, Date.now(), 0, Number.MAX_SAFE_INTEGER)
-  }
-}
-
 function normalizeTheme(raw: unknown): ThemeSpec | null {
   if (!isPlainObject(raw)) return null
   const o = raw
@@ -167,7 +105,6 @@ function normalizeTheme(raw: unknown): ThemeSpec | null {
     // 内置主题从不落进 customThemes；从外部导入的包一律按自定义处理
     builtin: false,
     description: asString(o.description, ''),
-    wallpaperId: asNullableString(o.wallpaperId, null),
     mode: asEnum(o.mode, ['dark', 'light'] as const, 'dark'),
     accent: asHex(o.accent, '#6ea8ff'),
     accent2: asHex(o.accent2, '#59e2d0'),
@@ -213,6 +150,8 @@ function normalize(raw: unknown): AppSettings {
     defaultProfile: asNullableString(o.defaultProfile, d.defaultProfile),
     registry: asString(o.registry, d.registry).trim() || d.registry,
     proxy: asNullableString(o.proxy, d.proxy),
+    // 老配置里没有这个字段 → 走默认 true（代理探活失败自动回退直连）
+    autoFallback: asBool(o.autoFallback, d.autoFallback),
     extraPnpmArgs: asString(o.extraPnpmArgs, d.extraPnpmArgs),
     concurrency: asInt(o.concurrency, d.concurrency, 1, 64),
     forceBundle: asBool(o.forceBundle, d.forceBundle),
@@ -232,15 +171,6 @@ function normalize(raw: unknown): AppSettings {
     motionLevel: asEnum(o.motionLevel, ['full', 'reduced', 'off'] as const, d.motionLevel),
     reduceTransparency: asBool(o.reduceTransparency, d.reduceTransparency),
     enhanceContrast: asBool(o.enhanceContrast, d.enhanceContrast),
-
-    wallpaper: normalizeWallpaperRef(o.wallpaper),
-    wallpaperFit: asEnum(
-      o.wallpaperFit,
-      ['cover', 'contain', 'fill', 'tile', 'center'] as const,
-      d.wallpaperFit
-    ),
-    wallpaperAdjust: normalizeAdjust(o.wallpaperAdjust),
-    wallpaperAuto: asBool(o.wallpaperAuto, d.wallpaperAuto),
 
     sidebarExpanded: asBool(o.sidebarExpanded, d.sidebarExpanded),
     sidebarWidth: asInt(o.sidebarWidth, d.sidebarWidth, 180, 420),
@@ -262,15 +192,13 @@ function normalize(raw: unknown): AppSettings {
 }
 
 /**
- * 归一化会造出新的嵌套对象，但 DEFAULT_SETTINGS 里的 wallpaperAdjust 是**同一个**字面量。
- * 谁要是拿 get() 的返回值改一笔，就会污染全局默认值 —— 所以出口处克隆一次嵌套结构。
+ * 归一化会造出新的嵌套对象，但 AppSettings 里唯一的嵌套数组是 customThemes ——
+ * 谁要是拿 get() 的返回值改一笔，就会污染全局默认值，所以出口处克隆一次。
  * 只在读盘 / set 时调，频率极低，不用心疼这点开销。
  */
 function cloneSettings(s: AppSettings): AppSettings {
   return {
     ...s,
-    wallpaper: s.wallpaper ? { ...s.wallpaper, palette: s.wallpaper.palette ? { ...s.wallpaper.palette } : null } : null,
-    wallpaperAdjust: { ...s.wallpaperAdjust },
     customThemes: s.customThemes.map((t) => ({ ...t }))
   }
 }
@@ -346,11 +274,6 @@ function emit(s: AppSettings): void {
 export function set(patch: Partial<AppSettings>): AppSettings {
   const base = get()
   const merged: Record<string, unknown> = isPlainObject(patch) ? { ...base, ...patch } : { ...base }
-  // wallpaperAdjust 是唯一会被「只改一项」地调用的嵌套对象：
-  // 只传 brightness 时不能把其余 8 个键抹掉（滑杆逐个拖动就是这种调用方式）
-  if (isPlainObject(patch) && isPlainObject(patch.wallpaperAdjust)) {
-    merged.wallpaperAdjust = { ...base.wallpaperAdjust, ...patch.wallpaperAdjust }
-  }
   const next = normalize(merged)
   cache = next
   persist(next)
@@ -387,10 +310,6 @@ const APPEARANCE_KEYS = [
   'motionLevel',
   'reduceTransparency',
   'enhanceContrast',
-  'wallpaper',
-  'wallpaperFit',
-  'wallpaperAdjust',
-  'wallpaperAuto',
   'sidebarExpanded',
   'sidebarWidth',
   'sidebarRadius',
@@ -406,16 +325,13 @@ const APPEARANCE_KEYS = [
 
 /**
  * 把外观字段全部退回出厂默认，返回还原后的整份设置。
- *
- * 注意 `wallpaper` 默认是 null —— 这只表示「不选中任何壁纸」，`<userData>/wallpapers/`
- * 下的图片文件一个都不删。否则用户手一抖点还原，之前导入的图就全没了。
  */
 export function resetAppearance(): AppSettings {
   const d = DEFAULT_SETTINGS as unknown as Record<string, unknown>
   const patch: Record<string, unknown> = {}
   for (const key of APPEARANCE_KEYS) {
     const value = d[key]
-    // 深拷一层：wallpaperAdjust 直接引用 DEFAULT_SETTINGS 的字面量，后面谁改一笔就污染全局默认
+    // 深拷一层：万一以后又有嵌套对象，别让它直接引用 DEFAULT_SETTINGS 的字面量
     patch[key] = value && typeof value === 'object' ? { ...(value as object) } : value
   }
   return set(patch as Partial<AppSettings>)

@@ -14,8 +14,6 @@
 
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, isAbsolute, join, relative, resolve } from 'node:path'
-import * as https from 'node:https'
-import { net as electronNet } from 'electron'
 
 import type { PluginIconResult } from '../../shared/types'
 import { getProfileDir } from './env'
@@ -424,51 +422,6 @@ function repoText(v: unknown): string | null {
   return null
 }
 
-/** node:https 直连兜底（不代理） */
-function httpsBuffer(url: string, timeoutMs: number): Promise<{ ok: boolean; status: number; buf: Buffer | null; error: string | null }> {
-  return new Promise((resolve) => {
-    let settled = false
-    const done = (v: { ok: boolean; status: number; buf: Buffer | null; error: string | null }): void => {
-      if (!settled) {
-        settled = true
-        resolve(v)
-      }
-    }
-    try {
-      const u = new URL(url)
-      const req = https.request(
-        {
-          protocol: u.protocol,
-          hostname: u.hostname,
-          port: u.port || 443,
-          path: `${u.pathname}${u.search}`,
-          method: 'GET',
-          headers: { 'User-Agent': UA, Accept: '*/*', Host: u.host },
-          timeout: timeoutMs
-        },
-        (res) => {
-          const chunks: Buffer[] = []
-          res.on('data', (c: Buffer | string) => chunks.push(typeof c === 'string' ? Buffer.from(c) : c))
-          res.on('end', () => {
-            const status = res.statusCode ?? 0
-            if (status < 200 || status >= 300) {
-              done({ ok: false, status, buf: null, error: `HTTP ${status}` })
-              return
-            }
-            done({ ok: true, status, buf: Buffer.concat(chunks), error: null })
-          })
-          res.on('error', (e: unknown) => done({ ok: false, status: 0, buf: null, error: `读取响应失败：${shortMsg(e)}` }))
-        }
-      )
-      req.on('timeout', () => req.destroy(new Error(`请求超时（${timeoutMs}ms）`)))
-      req.on('error', (e: unknown) => done({ ok: false, status: 0, buf: null, error: `直连请求失败：${shortMsg(e)}` }))
-      req.end()
-    } catch (e) {
-      done({ ok: false, status: 0, buf: null, error: `URL 解析失败：${shortMsg(e)}` })
-    }
-  })
-}
-
 interface RemoteProbe {
   ok: boolean
   dataUrl: string | null
@@ -490,26 +443,15 @@ async function fetchRemoteImage(url: string): Promise<RemoteProbe> {
 
   let buf: Buffer | null = null
   try {
-    const res = await electronNet.fetch(url, {
-      method: 'GET',
-      headers: { 'User-Agent': UA, Accept: 'image/*,*/*;q=0.8' },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(REMOTE_TIMEOUT_MS)
-    })
-    if (res.status === 404 || res.status === 410) return { ok: false, dataUrl: null, miss: true, error: null }
-    if (res.status < 200 || res.status >= 300) {
-      return { ok: false, dataUrl: null, miss: false, error: `HTTP ${res.status}` }
+    const result = await net.fetchWithRoute(url, { headers: { 'User-Agent': UA, Accept: 'image/*,*/*;q=0.8' } },
+      async (res) => ({ status: res.status, body: res.ok ? await res.arrayBuffer() : null }), REMOTE_TIMEOUT_MS)
+    if (result.status === 404 || result.status === 410) return { ok: false, dataUrl: null, miss: true, error: null }
+    if (!result.body) {
+      return { ok: false, dataUrl: null, miss: false, error: `HTTP ${result.status}` }
     }
-    const ab = await res.arrayBuffer()
-    buf = Buffer.from(ab)
+    buf = Buffer.from(result.body)
   } catch (e) {
-    const primary = shortMsg(e)
-    const fallback = await httpsBuffer(url, Math.min(REMOTE_TIMEOUT_MS, 8000))
-    if (fallback.status === 404 || fallback.status === 410) return { ok: false, dataUrl: null, miss: true, error: null }
-    if (!fallback.ok || !fallback.buf) {
-      return { ok: false, dataUrl: null, miss: false, error: `请求失败：${primary}；直连兜底也失败：${fallback.error ?? '未知原因'}` }
-    }
-    buf = fallback.buf
+    return { ok: false, dataUrl: null, miss: false, error: `请求失败：${shortMsg(e)}` }
   }
 
   if (!buf || buf.length === 0) return { ok: false, dataUrl: null, miss: false, error: '远端返回了空内容' }

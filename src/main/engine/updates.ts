@@ -14,6 +14,7 @@ import { registryPackument } from './net'
 import { gitUrlFromSpec, latestGitTag } from './remote'
 import { get as getSettings } from './settings'
 import { classifySpec } from './spec'
+import { activity } from '../activity'
 
 /* ------------------------------------------------------------------ *
  * 版本比较
@@ -396,9 +397,11 @@ async function checkOne(rec: PluginRecord): Promise<CheckOutcome> {
 export async function checkUpdates(
   profile: string,
   names: string[] | undefined,
-  onProgress?: (p: UpdateCheckProgress) => void
+  onProgress?: (p: UpdateCheckProgress) => void,
+  runId?: string
 ): Promise<Record<string, PluginRecord>> {
   const out: Record<string, PluginRecord> = {}
+  const started = Date.now()
 
   let all: PluginRecord[] = []
   try {
@@ -406,6 +409,7 @@ export async function checkUpdates(
     if (Array.isArray(listed)) all = listed
   } catch (e) {
     console.warn('[updates] listPlugins 失败：', errText(e))
+    activity('updates', 'error', `无法读取 ${profile} 的插件清单`, { detail: errText(e), runId })
     return out
   }
 
@@ -414,6 +418,7 @@ export async function checkUpdates(
   const targets = wanted ? all.filter((r) => r && typeof r.name === 'string' && wanted.has(r.name)) : all
 
   const total = targets.length
+  activity('updates', 'info', `检查更新 · ${profile} · ${total} 个插件`, { runId })
   if (total === 0) return out
 
   const emit = (name: string, result: 'ok' | 'error' | 'skipped', doneCount: number): void => {
@@ -427,12 +432,16 @@ export async function checkUpdates(
 
   let cursor = 0
   let done = 0
+  let failed = 0
+  let skipped = 0
+  let available = 0
 
   const worker = async (): Promise<void> => {
     for (;;) {
       const idx = cursor++
       if (idx >= total) return
       const rec = targets[idx]!
+      const startedItem = Date.now()
       let outcome: CheckOutcome
       try {
         outcome = await checkOne(rec)
@@ -446,7 +455,21 @@ export async function checkUpdates(
           })
         }
       }
-      out[rec.name] = outcome.record
+      out[rec.name] = { ...outcome.record, updateCheckResult: outcome.result }
+      failed += Number(outcome.result === 'error')
+      skipped += Number(outcome.result === 'skipped')
+      available += Number(outcome.record.updateAvailable === true)
+      const label = outcome.result === 'error' ? '检查失败' :
+        outcome.result === 'skipped' ? '已跳过' : outcome.record.updateAvailable ? '可更新' : '已检查'
+      activity('updates', outcome.result === 'error' ? 'error' : 'info', `${rec.name} · ${label}`, {
+        runId,
+        detail: [
+          `来源 ${sourceKindOf(rec)} · ${Date.now() - startedItem} ms`,
+          `已装 ${rec.version ?? '—'} · 远端 ${outcome.record.latestVersion ?? '—'}`,
+          outcome.record.updateError ?? (outcome.result === 'skipped' ? `跳过 ${sourceKindOf(rec)} 来源的版本比较` : ''),
+          outcome.record.remoteSpec ?? ''
+        ].filter(Boolean).join('\n')
+      })
       done++
       emit(rec.name, outcome.result, done)
     }
@@ -454,6 +477,10 @@ export async function checkUpdates(
 
   const lanes = Math.min(concurrencyOf(), total)
   await Promise.all(Array.from({ length: lanes }, () => worker()))
+  activity('updates', failed ? 'warn' : 'info', `更新检查完成 · ${profile}`, {
+    runId,
+    detail: `可更新 ${available} · 失败 ${failed} · 跳过 ${skipped} · 共 ${total} 个 · ${(Date.now() - started)} ms`
+  })
 
   return out
 }

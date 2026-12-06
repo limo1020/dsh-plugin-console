@@ -99,8 +99,8 @@ export function GapStrip({ plugins, vertical = false, error = null, onPick }: Ga
   return (
     <div
       className={cls}
-      role="img"
-      aria-label={`加载层刻度：共 ${ticks.length} 个已装插件，${ticks.length - gaps} 个已加载，${gaps} 个不在加载列表`}
+      role={onPick ? 'group' : 'img'}
+      aria-label={`插件加载配置：${ticks.length - gaps} 个已纳入，${gaps} 个未纳入或已停用`}
     >
       {shown.map((t) => {
         const cls = `gap-strip__tick${t.loaded ? '' : ' gap-strip__tick--gap'}`

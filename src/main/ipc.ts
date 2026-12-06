@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain, shell, dialog } from 'electron'
+import { app, BrowserWindow, clipboard, ipcMain, shell, dialog } from 'electron'
 import { existsSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { CH, EV } from '../shared/ipc'
@@ -27,18 +27,29 @@ import * as dsh from './engine/dsh'
 import * as icon from './engine/icon'
 import * as versions from './engine/versions'
 import * as proxy from './engine/proxy'
+import * as nethealth from './engine/nethealth'
 import * as dshproc from './engine/dshproc'
 import * as manifest from './engine/manifest'
 import * as market from './engine/market'
 import { diag } from './diagnostics'
+import { activity, activityList, onActivity } from './activity'
 import * as gallery from './engine/gallery'
-import * as wallpaper from './engine/wallpaper'
 import * as themes from './engine/themes'
 import * as fonts from './engine/fonts'
 import * as dshpm from './engine/dshpm'
 import * as provision from './engine/provision'
 
 let opSeq = 0
+const OP_LABELS: Record<OpRequest['kind'], string> = {
+  install: '安装插件',
+  uninstall: '卸载插件',
+  update: '更新插件',
+  'update-all': '批量更新',
+  enable: '启用插件',
+  disable: '停用插件',
+  repair: '修复依赖',
+  'install-manifest': '导入清单'
+}
 
 export function broadcast(channel: string, payload: unknown): void {
   for (const win of BrowserWindow.getAllWindows()) {
@@ -63,37 +74,43 @@ export function broadcast(channel: string, payload: unknown): void {
  *   按旧判据那种机器一次都不会推，界面永远停在「找不到」。
  *   现在两种「变好」都推，去重交给下面记的上一版快照。
  */
-let lastPushedEnv: { node: string | null; pnpm: string | null; root: string | null } | null = null
+let lastPushedEnv = ''
 
 async function pushEnvChanged(reason: string): Promise<void> {
   try {
     const info: RuntimeInfo = await env.getRuntimeInfo()
-    const next = {
-      node: info.nodePath ?? null,
-      pnpm: info.pnpmPath ?? null,
-      root: info.installRoot ?? null
-    }
-    /* 什么都没变就不推：这条事件会让渲染层重拉一遍插件列表，
-     * 启动时那几轮补探如果每轮都推，观感就是界面一直在闪。 */
-    if (
-      lastPushedEnv &&
-      lastPushedEnv.node === next.node &&
-      lastPushedEnv.pnpm === next.pnpm &&
-      lastPushedEnv.root === next.root
-    ) {
-      return
-    }
-    /* 三样全空才是真的什么都没探到 —— 那种情况推过去只会让界面重渲染，
-     * 用户看到的还是同一张引导卡。 */
-    if (!next.node && !next.pnpm && !next.root) return
+    const next = JSON.stringify([info.dshHome, info.installRoot, info.nodePath, info.pnpmPath, env.listProfileNames()])
+    if (next === lastPushedEnv) return
     lastPushedEnv = next
-    diag(
-      'env-push',
-      `${reason}：installRoot=${next.root ?? '(未找到)'}（${info.installRootFrom ?? '?'}）；node=${next.node ?? '(未找到)'}；pnpm=${next.pnpm ?? '(未找到)'}`
-    )
+    diag('env-push', `${reason} · ${next}`)
     broadcast(EV.envChanged, info)
   } catch (err) {
     diag('env-push', `${reason} 推送失败：${err instanceof Error ? err.message : String(err)}`)
+  }
+}
+
+async function detectEnvironment(reason: string, refresh = false): Promise<void> {
+  const start = Date.now()
+  try {
+    if (refresh) {
+      env.invalidate()
+      dshpm.invalidateOfficialPaths()
+    }
+    await env.enrichInstallRoot()
+    const info = await env.getRuntimeInfo()
+    activity('environment', info.installRoot ? 'info' : 'warn', `${reason} · ${info.installRoot ?? '未找到桌面端'}`, {
+      detail: [
+        `耗时 ${Date.now() - start} ms · 来源 ${info.installRootFrom ?? '—'}`,
+        `DSH_HOME ${info.dshHome} (${info.dshHomeFrom ?? '—'})`,
+        `Node ${info.nodePath ?? '—'} · ${info.nodeVersion ?? '—'}`,
+        `pnpm ${info.pnpmPath ?? '—'} · ${info.pnpmVersion ?? '—'}`,
+        ...info.discovery.map((step) => `[${step.group}] ${step.ok ? '命中' : '检查'} ${step.path} · ${step.detail}`),
+        ...info.warnings
+      ].join('\n')
+    })
+    await pushEnvChanged(reason)
+  } catch (error) {
+    activity('environment', 'error', `${reason}失败`, { detail: error instanceof Error ? error.message : String(error) })
   }
 }
 
@@ -106,6 +123,14 @@ function stateOf(win: BrowserWindow): WindowState {
 }
 
 export function registerIpc(): void {
+  onActivity((entries) => broadcast(EV.activity, entries))
+  activity('app', 'info', `DSH 插件台 ${app.getVersion()} 已启动`, { detail: `Electron ${process.versions.electron} · ${process.platform} ${process.arch}` })
+  ipcMain.handle(CH.activityList, () => activityList())
+  ipcMain.handle(CH.activityCopy, (_event, text: string) => clipboard.writeText(text))
+  ipcMain.handle(CH.activityOpenFolder, async () => {
+    const error = await shell.openPath(app.getPath('userData'))
+    if (error) throw new Error(error)
+  })
   /* ---------------- 环境 / 清单 ---------------- */
 
   ipcMain.handle(CH.runtimeInfo, async () => env.getRuntimeInfo())
@@ -114,7 +139,10 @@ export function registerIpc(): void {
    * 重新探测：带 async 深挖（注册表 / 运行中的进程 / WScript）重跑一遍，返回完整 RuntimeInfo。
    * 用户手动指定目录、或者「先开插件台后装 DSH」之后点「重新检测」都走这里。
    */
-  ipcMain.handle(CH.envRedetect, async () => env.getRuntimeInfo({ deep: true }))
+  ipcMain.handle(CH.envRedetect, async () => {
+    await detectEnvironment('手动重新检测', true)
+    return env.getRuntimeInfo()
+  })
 
   /** 只读诊断：每条路由试了什么、成没成 —— 探测失败时让用户截一张图就能说清现场 */
   ipcMain.handle(CH.envDiagnose, async () => env.getDiscoverySteps())
@@ -211,9 +239,10 @@ export function registerIpc(): void {
 
   /* ---------------- 更新检查 ---------------- */
 
-  ipcMain.handle(CH.checkUpdates, async (_e, profile: string, names?: string[]) =>
-    updates.checkUpdates(profile, names, (p: UpdateCheckProgress) => broadcast(EV.updateProgress, p))
-  )
+  ipcMain.handle(CH.checkUpdates, async (_e, profile: string, names?: string[]) => {
+    const runId = `check-${Date.now()}-${++opSeq}`
+    return updates.checkUpdates(profile, names, (p: UpdateCheckProgress) => broadcast(EV.updateProgress, p), runId)
+  })
 
   ipcMain.handle(CH.registryLookup, async (_e, _profile: string, name: string) =>
     net.registryPackument(name)
@@ -235,11 +264,28 @@ export function registerIpc(): void {
 
   ipcMain.handle(CH.runOp, async (_e, req: OpRequest) => {
     const opId = `op-${Date.now()}-${++opSeq}`
+    activity('operations', 'info', `${OP_LABELS[req.kind]} · ${req.profile}`, {
+      runId: opId,
+      detail: req.kind === 'install-manifest' ? '导入插件清单' : req.targets?.join('\n') ?? req.spec
+    })
     const hooks = {
       opId,
-      onLog: (line: OpLogLine) => broadcast(EV.opLog, line)
+      onLog: (line: OpLogLine) => {
+        activity('operations', line.channel === 'stderr' ? 'warn' : 'info', line.text, { runId: opId, at: line.at })
+        broadcast(EV.opLog, line)
+      }
     }
     const result = await ops.runOp(req, hooks)
+    activity('operations', result.ok ? 'info' : result.partial ? 'warn' : 'error',
+      `${OP_LABELS[req.kind]}${result.ok ? '完成' : result.partial ? '部分完成' : '失败'} · ${result.message}`, {
+        runId: opId,
+        at: result.endedAt,
+        detail: [
+          `耗时 ${result.endedAt - result.startedAt} ms · 退出码 ${result.code ?? '—'}`,
+          ...result.changes.map((change) => `${change.action} ${change.name} · ${change.from ?? '—'} → ${change.to ?? '—'}`),
+          result.restartRequired ? '需要重启 DSH' : ''
+        ].filter(Boolean).join('\n')
+      })
     broadcast(EV.opDone, result)
     return result
   })
@@ -283,20 +329,19 @@ export function registerIpc(): void {
      * 顺序是：最后一次保存的键 → 然后没有任何后续日志 = 被杀在这一步之后。
      */
     diag('settings-set', `keys=${Object.keys(patch ?? {}).join(',') || '(空)'}`)
+    const previous = settingsStore.get()
     const next = settingsStore.set(patch)
-    // 设置面板里「选壁纸」走的是这条通用通道（先留在草稿里，点保存才落盘），
-    // 不是 wallpaperSet。所以「跟随壁纸自动调整」开着的时候，这里也得补一次自动适配 ——
-    // 否则「点缩略图直接换」和「选完点保存」两条路得到的材质参数会不一样。
-    // 判断用 patch.wallpaper !== undefined：undefined 表示这次保存根本没碰壁纸，
-    // 不该因为顺手改了个别的设置就重算一遍材质。
-    if (patch.wallpaper !== undefined && next.wallpaper && next.wallpaperAuto) {
-      try {
-        wallpaper.applyAutoFit(next.wallpaper.id)
-      } catch {
-        // 适配失败不该让「保存设置」失败 —— 壁纸已经写进去了，参数保持原样即可
-      }
+    /*
+     * autoFallback 落在设置里，回灌给 nethealth。
+     *
+     * nethealth 自己的 onChange 只盯着 proxy 那个键重算，不读 autoFallback ——
+     * 所以这条回灌必须我们写。顺序不能反：先 set 再 setAutoFallback，
+     * 否则 nethealth 拿到的还是旧设置。
+     */
+    if (patch.autoFallback !== undefined) {
+      nethealth.setAutoFallback(next.autoFallback !== false)
     }
-    env.invalidate()
+    if (previous.proxy !== next.proxy || previous.registry !== next.registry) net.clearCache()
     /*
      * 官方通道的路径缓存也要一起作废。
      * 原来它只在进程启动时算一次（且连「算不出来」这个结果也一起记死），于是：
@@ -304,7 +349,6 @@ export function registerIpc(): void {
      * 选对了目录、界面也显示好了 → 但本进程内装插件仍然走退化路径，必须重启才生效。
      * 缓存本身也已经改成按安装根键控，这里再显式清一次，覆盖「安装根没变但官方包被动过」。
      */
-    dshpm.invalidateOfficialPaths()
     /*
      * ★ 用户手填的安装根如果是对的，还得顺手把 node / pnpm 一起重探出来。
      *
@@ -319,28 +363,10 @@ export function registerIpc(): void {
      * 放 setImmediate 里是因为 set 本身要同步返回给 IPC；重探会 stat 几十个路径，
      * 不该挡在返回路径上。
      */
-    if (patch.installRoot !== undefined || patch.dshHome !== undefined) {
-      setImmediate(() => {
-        void (async () => {
-          try {
-            env.invalidate()
-            const info = await env.getRuntimeInfo()
-            diag(
-              'settings-set',
-              `环境重探：installRoot=${info.installRoot ?? 'null'}（${info.installRootFrom ?? '?'}）node=${info.nodePath ? 'ok' : 'null'} pnpm=${info.pnpmPath ? 'ok' : 'null'}`
-            )
-            /* 用户改完路径、环境真的好起来了 → 推给界面。
-             * 少了这一条，用户在设置里选对目录、点保存，界面上的引导卡还在原地说
-             * 「缺安装目录」，他只能再点一次「自动检测一遍」才看得到效果 ——
-             * 现场反馈「我都选择了还是这样」有一半是这么来的。
-             * 走 pushEnvChanged 而不是直接 broadcast：它会比快照去重，
-             * 用户点保存但什么都没变时不该白推一次。 */
-            await pushEnvChanged('设置里改了路径')
-          } catch (err) {
-            diag('settings-set', `环境重探失败：${err instanceof Error ? err.message : String(err)}`)
-          }
-        })()
-      })
+    if (previous.installRoot !== next.installRoot || previous.dshHome !== next.dshHome) {
+      env.invalidate()
+      dshpm.invalidateOfficialPaths()
+      void detectEnvironment('环境路径变更')
     }
     // 回读一次：applyAutoFit 会再写一遍设置，直接返回 next 会漏掉它算出来的值
     return settingsStore.get()
@@ -384,6 +410,29 @@ export function registerIpc(): void {
 
   ipcMain.handle(CH.proxyTest, async (_e, input: string) => proxy.testProxy(input))
 
+  /* ---------------- 网络健康（代理探活 + 自动回退） ----------------
+   *
+   * 状态机本体在 engine/nethealth.ts。这里只做三件事：
+   *   1. 把快照 / 强制探活 / 开关回退 三条通道暴露给界面；
+   *   2. 状态一变就推给所有窗口（回退可能发生在任何一次联网动作里，
+   *      那一刻用户正盯着别的面板，只靠轮询会漏掉整整一个 TTL）；
+   *   3. 启动时把 settings 里的 autoFallback 回灌进去 —— nethealth 自己的
+   *      onChange 只盯着 proxy 那个键，不读 autoFallback。
+   */
+  ipcMain.handle(CH.netHealthGet, async () => nethealth.snapshot())
+  ipcMain.handle(CH.netHealthProbe, async (_e, force?: boolean) => nethealth.probeNow(force === true, true))
+  ipcMain.handle(CH.netHealthSetAutoFallback, async (_e, on: boolean) => {
+    nethealth.setAutoFallback(on === true)
+    // 开关本身也是设置的一部分：落盘，这样重启后还是用户选的那个
+    settingsStore.set({ autoFallback: on === true })
+    return nethealth.snapshot()
+  })
+
+  nethealth.onChange((h) => broadcast(EV.netHealthChanged, h))
+  nethealth.setAutoFallback(settingsStore.get().autoFallback !== false)
+  // startWatch 内部会立刻探一次活，之后每 5 分钟一次；定时器已 unref，不会把进程吊住
+  nethealth.startWatch()
+
   /* ---------------- DSH 进程 ---------------- */
 
   ipcMain.handle(CH.dshStatus, async () => dshproc.status())
@@ -404,61 +453,6 @@ export function registerIpc(): void {
   ipcMain.handle(CH.importManifest, async (_e, profile: string, text: string) =>
     manifest.preview(profile, text)
   )
-
-  /* ---------------- 壁纸 ---------------- */
-  // 说明：壁纸相关全部要弹系统对话框，所以都得拿到发起请求的那个窗口 ——
-  // 拿不到窗口时降级成「无父窗口的对话框」，而不是直接失败。
-
-  ipcMain.handle(CH.wallpaperImport, async (e) =>
-    wallpaper.importViaDialog(BrowserWindow.fromWebContents(e.sender))
-  )
-
-  ipcMain.handle(CH.wallpaperFromPath, async (_e, filePath: string) =>
-    wallpaper.importFromPath(filePath)
-  )
-
-  ipcMain.handle(CH.wallpaperList, async () => wallpaper.list())
-
-  ipcMain.handle(CH.wallpaperSet, async (_e, id: string | null) => {
-    const ref = id ? wallpaper.getRef(id) : null
-    // id 给了但找不到（比如文件被删）→ 只清掉当前选择，不动 wallpaperAuto，
-    // 用户的「导入后自动适配」偏好不该因为删了一张图被重置
-    const next = settingsStore.set({ wallpaper: ref })
-    // 「跟随壁纸自动调整」开着的时候，换壁纸顺带把材质参数一起调好。
-    // 这一步必须放在 set 之后：applyAutoFit 要读 settings.wallpaper 才知道算的是哪张图。
-    if (ref && next.wallpaperAuto) {
-      try {
-        wallpaper.applyAutoFit(ref.id)
-        return settingsStore.get()
-      } catch {
-        // 适配失败不该让「换壁纸」这个动作失败 —— 壁纸已经换上了，参数保持原样
-        return next
-      }
-    }
-    return next
-  })
-
-  ipcMain.handle(CH.wallpaperRemove, async (_e, id: string) => {
-    const wasActive = settingsStore.get().wallpaper?.id === id
-    const ok = wallpaper.remove(id)
-    if (ok && wasActive) settingsStore.set({ wallpaper: null })
-    return ok
-  })
-
-  ipcMain.handle(CH.wallpaperPin, async (_e, id: string, pinned: boolean) =>
-    wallpaper.pin(id, pinned)
-  )
-
-  ipcMain.handle(CH.wallpaperAutoFit, async (_e, id?: string | null, apply?: boolean) => {
-    const target = id ?? settingsStore.get().wallpaper?.id ?? null
-    if (!target) {
-      // 没有壁纸可分析：直接给一套中性值，不抛异常（UI 侧按「没壁纸」文案处理）
-      return wallpaper.autoFit(null)
-    }
-    // apply=true 时把算出来的值真写回设置（手动点「自动适配」按钮就走这条）；
-    // 只算不写的时候 UI 拿 reasons 解释它为什么这么调。
-    return apply ? wallpaper.applyAutoFit(target) : wallpaper.autoFit(target)
-  })
 
   /* ---------------- 主题 ---------------- */
 
@@ -536,84 +530,14 @@ export function registerIpc(): void {
 
   ipcMain.handle(CH.windowState, async (e) => withWin(e, stateOf) ?? { maximized: false, fullscreen: false, focused: true })
 
-  /* ---------------- 启动后的异步补刀 ---------------- */
-
-  /*
-   * 为什么要在注册完 handler 之后补这一刀：同步路由全靠「猜名字」（设置 / 环境变量 /
-   * 提示文件 / 几个常见目录名），而新电脑上真正可靠的两个来源 —— 注册表里的卸载项、
-   * 正在运行的进程 —— 都必须起子进程，几百毫秒起步，塞进同步的 getRuntimeInfo 会把首屏拖慢。
-   * 所以顺序是：同步的先保证应用能起来（大部分机器这就够了），异步的随后补一刀；
-   * 补到了就落盘，下次开箱即用。
-   *
-   * 只在 settings.installRoot 原本为空时才写 —— 用户手填的值永远优先，自动探测不许覆盖它。
-   *
-   * ★ 命中之后必须 pushEnvChanged：光写缓存等于没找到。
-   *   新电脑上用户看到的是引导卡「找不到 DSH」，而两秒后我们其实已经知道在哪了。
-   *   没有这条推送，界面就一直停在「找不到」，只能靠用户手点「自动检测一遍」——
-   *   而用户根本不知道该点。这是「新环境下不能自动匹配」的最后一环。
-   */
+  // DSH can create its profile and unpack its runtime after this app opens.
+  const stillMissing = (): boolean => !env.checkRuntime().ok || !env.getInstallRoot() || !env.listProfileNames().length
   void (async () => {
-    try {
-      /* 同步路由已经拿到根，也不代表就没事了：node / pnpm 可能因为安装根当时还没
-       * 定下来而探成 null（node 的查找路径里有一段依赖安装根）。这时仍然要跑一次
-       * enrich + 推送，让界面从「缺随包 node」自己好起来。 */
-      const { root, from } = await env.enrichInstallRoot()
-      if (root) {
-        if (!settingsStore.get().installRoot) settingsStore.set({ installRoot: root })
-        env.invalidate()
-        diag('env-enrich', `异步探测命中安装根（来源：${from ?? '未知'}）：${root}`)
-      }
-      /* 无条件推一次，让去重逻辑决定要不要真发：什么都不缺的机器会被快照挡掉，
-       * 缺任何一样的机器才需要这一次更新。 */
-      await pushEnvChanged('异步探测完成')
-    } catch (err) {
-      diag('env-enrich', `异步探测安装根失败：${err instanceof Error ? err.message : String(err)}`)
-    }
-  })()
-
-  /*
-   * ★ 没找到就再试几轮 —— 一次不成就永远放弃，是「新环境装不了」的另一半。
-   *
-   * 现实里的两种时序，启动那一刻都还没就绪：
-   *   1) 用户先开插件台、再开 DSH —— DSH 启动时才在 DSH_HOME 下展开 dsh-runtimes，
-   *      安装根也可能是那一刻才写进注册表/进程表；
-   *   2) 用户刚装完 DSH，安装程序还没把注册表项写完。
-   * 这两种情况下，第 0 秒探一次没中就放弃，界面会一直停在「找不到」，
-   * 而其实十几秒后环境就齐了。
-   *
-   * 节奏取 4s / 10s / 25s / 60s：前两次覆盖「DSH 正在启动」，后两次覆盖
-   * 「用户刚装完、手还没离开键盘」。四次之后就不再打扰 —— 再往后要么是真没装，
-   * 要么是装在非常规位置，那时候该由用户点「手动选择安装目录…」，
-   * 而不是让程序每 10 秒起一次 PowerShell 去扫盘。
-   */
-  const RETRY_DELAYS = [4_000, 10_000, 25_000, 60_000]
-  /* 「还缺东西吗」要分两问：装插件看 node/pnpm，启动 DSH 看安装根。
-   * 只用 checkRuntime() 会让「node/pnpm 齐、安装根没探到」的机器第一轮就退出，
-   * 于是「启动 DSH」永远灰着 —— 那台机器其实只要再扫一次就能找到。 */
-  const stillMissing = (): boolean => !env.checkRuntime().ok || !env.getInstallRoot()
-  void (async () => {
-    for (let i = 0; i < RETRY_DELAYS.length; i += 1) {
+    await detectEnvironment('启动自动检测')
+    for (const [i, delay] of [4_000, 10_000, 25_000, 60_000].entries()) {
       if (!stillMissing()) return
-      await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS[i]))
-      /* 等待期间用户可能自己选好了目录，也可能上一轮已经探到了 */
-      if (!stillMissing()) return
-      try {
-        env.invalidate()
-        const { root } = await env.enrichInstallRoot()
-        if (root && !settingsStore.get().installRoot) settingsStore.set({ installRoot: root })
-        env.invalidate()
-        if (root) {
-          diag('env-retry', `第 ${i + 1} 轮补探命中：${root}`)
-        } else {
-          diag('env-retry', `第 ${i + 1} 轮补探仍未命中`)
-        }
-        /* 不管这轮有没有命中安装根，都要推一次：node/pnpm 可能在别的时机才齐
-         * （DSH 启动时才展开 dsh-runtimes），那也是一种「变好了」。
-         * 重复状态由 pushEnvChanged 里的快照去重挡掉。 */
-        await pushEnvChanged(`第 ${i + 1} 轮补探`)
-      } catch (err) {
-        diag('env-retry', `第 ${i + 1} 轮补探异常：${err instanceof Error ? err.message : String(err)}`)
-      }
+      await new Promise<void>((resolve) => setTimeout(resolve, delay).unref())
+      await detectEnvironment(`第 ${i + 1} 轮自动补探`, true)
     }
   })()
 }

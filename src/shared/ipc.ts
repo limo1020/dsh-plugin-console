@@ -4,6 +4,7 @@
  */
 
 import type {
+  ActivityEntry,
   AppSettings,
   DiscoveryStep,
   DshActionResult,
@@ -22,6 +23,7 @@ import type {
   OpRequest,
   OpResult,
   OpLogLine,
+  NetHealth,
   ParsedSpec,
   PluginRecord,
   ProfileSummary,
@@ -37,14 +39,17 @@ import type {
   ThemeFileResult,
   ThemeSpec,
   UpdateCheckProgress,
-  WallpaperAutoFit,
-  WallpaperEntry,
-  WallpaperImportResult,
   WindowState
 } from './types'
 
 /** 请求-响应型通道（ipcRenderer.invoke） */
 export const CH = {
+  activityList: 'api:activity-list',
+  activityOpenFolder: 'api:activity-open-folder',
+  activityCopy: 'api:activity-copy',
+  netHealthGet: 'api:net-health-get',
+  netHealthProbe: 'api:net-health-probe',
+  netHealthSetAutoFallback: 'api:net-health-auto-fallback',
   runtimeInfo: 'api:runtime-info',
   profiles: 'api:profiles',
   plugins: 'api:plugins',
@@ -71,15 +76,6 @@ export const CH = {
   dshStop: 'api:dsh-stop',
   exportManifest: 'api:export-manifest',
   importManifest: 'api:import-manifest',
-
-  /* 外观：壁纸 */
-  wallpaperImport: 'api:wallpaper-import',
-  wallpaperFromPath: 'api:wallpaper-from-path',
-  wallpaperList: 'api:wallpaper-list',
-  wallpaperSet: 'api:wallpaper-set',
-  wallpaperRemove: 'api:wallpaper-remove',
-  wallpaperPin: 'api:wallpaper-pin',
-  wallpaperAutoFit: 'api:wallpaper-auto-fit',
 
   /* 外观：主题 */
   themesList: 'api:themes-list',
@@ -115,6 +111,8 @@ export const CH = {
 
 /** 推送型事件（ipcRenderer.on） */
 export const EV = {
+  activity: 'ev:activity',
+  netHealthChanged: 'ev:net-health-changed',
   opLog: 'ev:op-log',
   opDone: 'ev:op-done',
   updateProgress: 'ev:update-progress',
@@ -149,6 +147,14 @@ export interface ToastPayload {
 
 /** preload 注入到 window 上的对象形状 */
 export interface DshConsoleApi {
+  activityList(): Promise<ActivityEntry[]>
+  activityOpenFolder(): Promise<void>
+  activityCopy(text: string): Promise<void>
+  onActivity(cb: (entries: ActivityEntry[]) => void): () => void
+  netHealthGet(): Promise<NetHealth>
+  netHealthProbe(force?: boolean): Promise<NetHealth>
+  netHealthSetAutoFallback(on: boolean): Promise<NetHealth>
+  onNetHealthChanged(cb: (value: NetHealth) => void): () => void
   runtimeInfo(): Promise<RuntimeInfo>
   profiles(): Promise<ProfileSummary[]>
   plugins(profile: string, opts?: { deep?: boolean }): Promise<PluginRecord[]>
@@ -193,21 +199,6 @@ export interface DshConsoleApi {
   importManifest(profile: string, text: string): Promise<ManifestPreview>
 
   /* ── 外观：壁纸 ─────────────────────────────────────── */
-
-  /** 弹文件选择框导入壁纸：复制进我们自己的目录 + 生成缩略图 + 取色 */
-  wallpaperImport(): Promise<WallpaperImportResult>
-  /** 拖拽进来的本地绝对路径导入壁纸（路径用 pathForFile 拿） */
-  wallpaperFromPath(filePath: string): Promise<WallpaperImportResult>
-  /** 最近使用 + 预设壁纸 */
-  wallpaperList(): Promise<WallpaperEntry[]>
-  /** 设为当前壁纸；null = 关掉壁纸 */
-  wallpaperSet(id: string | null): Promise<AppSettings>
-  /** 删掉一张导入的壁纸（同时把它从最近使用里摘掉） */
-  wallpaperRemove(id: string): Promise<boolean>
-  /** 收藏 / 取消收藏（预设壁纸不可收藏） */
-  wallpaperPin(id: string, pinned: boolean): Promise<boolean>
-  /** 按壁纸算一整套适配参数；不传 id 就用当前壁纸 */
-  wallpaperAutoFit(id?: string | null, apply?: boolean): Promise<WallpaperAutoFit>
 
   /* ── 外观：主题 ─────────────────────────────────────── */
 
@@ -353,7 +344,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   installRoot: null,
   defaultProfile: null,
   registry: 'https://registry.npmjs.org',
-  proxy: null,
+  proxy: 'http://127.0.0.1:65535',
+  autoFallback: true,
   extraPnpmArgs: '',
   concurrency: 6,
   forceBundle: false,
@@ -368,25 +360,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   reduceTransparency: false,
   enhanceContrast: false,
 
-  wallpaper: null,
-  wallpaperFit: 'cover',
-  // 中性值：1 = 不调、0 = 不加遮罩。
-  // maskDark/maskLight 给了一点点缺省值 —— 完全不遮的话，任何壁纸都会把面板对比度打穿。
-  wallpaperAdjust: {
-    brightness: 1,
-    saturation: 1,
-    contrast: 1,
-    blur: 0,
-    scale: 1,
-    offsetX: 0,
-    offsetY: 0,
-    maskDark: 0.35,
-    maskLight: 0.22
-  },
-  wallpaperAuto: true,
-
   sidebarExpanded: true,
-  sidebarWidth: 248,
+  sidebarWidth: 212,
   sidebarRadius: 16,
   sidebarOpacity: 0.62,
   sidebarBlur: 28,

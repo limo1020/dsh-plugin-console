@@ -2,7 +2,6 @@ import { app, BrowserWindow } from 'electron'
 import { createWindow, installAppMenu } from './window'
 import { registerIpc } from './ipc'
 import { createTray, destroyTray, hasTray, setQuitting } from './tray'
-import { installWallpaperProtocol, registerWallpaperScheme } from './wallpaperProtocol'
 import { syncActiveTheme } from './engine/themes'
 import { installDiagnostics } from './diagnostics'
 
@@ -21,12 +20,6 @@ installDiagnostics()
  */
 app.setName('DSH 插件台')
 if (process.platform === 'win32') app.setAppUserModelId('com.yg.dsh-plugin-console')
-
-/**
- * 壁纸协议必须在 app ready **之前**声明权限（标准协议 + 安全上下文 + 可流式读），
- * ready 之后再调就已经晚了 —— Chromium 只在协议注册表初始化时读这一份声明。
- */
-registerWallpaperScheme()
 
 /** 建窗口 + 建托盘（窗口重建时这里也会把托盘指到新窗口） */
 function ensureWindow(): BrowserWindow {
@@ -63,7 +56,6 @@ if (!gotLock) {
       console.warn('[主题] 启动时同步当前主题失败：', err)
     }
     registerIpc()
-    installWallpaperProtocol()
     installAppMenu()
     ensureWindow()
 

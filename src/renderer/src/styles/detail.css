@@ -1,117 +1,73 @@
-/* =============================================================================
- * detail.css —— 插件详情面板（components/PluginDetail.tsx）的**内部**排版。
- *
- * 面板外壳（外边距 / 悬浮衬底 / 16px 圆角 / 1px 边 / overflow:hidden）由 glass.css 的
- * `.app__body > .detail` 负责，不在这里。本文件只管「有了衬底和圆角以后，里面怎么摆」：
- *
- *   1. 内边距 —— 面板现在是带 16px 圆角的悬浮块，任何贴着边框的块都会顶到圆弧上；
- *   2. 滚动归属 —— `.detail` 是 overflow:hidden 的定高块，内部只允许一层滚动；
- *   3. 旧实色收尾 —— 面板不再是透明板，透板时代留下的不透明底与弱化文字要重算。
- *
- * ⚠ 为什么每条选择器都多带一层 `.detail`：
- * main.tsx 先 `import './App'`（第 9 行）再 `import './styles/components.css'`（第 13 行），
- * 于是**组件自己的 CSS 在产物里排在 components.css 之前** —— 上一版产物
- * out/renderer/assets/index-C28bivm5.css 里，gallery.css 的规则落在 2.2KB 处，
- * 而 components.css 的 `.detail__head` 在 85KB 处、glass.css 更靠后。
- * 同特异性下后加载者胜，所以覆盖 `.detail__*` 必须把特异性抬到 0,2,0，
- * 不能指望加载顺序（换了打包方式也不会翻车）。
- * ========================================================================== */
-
-/* ------------------------------- 头部：固定不滚 ------------------------------- */
-
-/* 横向内边距从 12px 抬到 --sp-4（16px）：面板圆角正是 --r-lg = 16px，
-   内边距只要小于它，56px 的插件图标就会切进左上角的弧线里。
-   纵向保持 --sp-3（12px）：图标自带 10px 圆角的内缩轮廓，上下再松就显得散。
-   分隔线换成材质层的 --gl-bed-edge：--border-soft 是给旧 --bg-2 实色面板配的，
-   落在 --gl-bed-color 衬底上几乎不可见，等于没有分界。 */
-.detail .detail__head {
-  padding: var(--sp-3) var(--sp-4);
-  border-bottom-color: var(--gl-bed-edge);
+.detail {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+  animation: detail-enter var(--dur-base) var(--ease-out) both;
 }
 
-/* ------------------------------- 正文：唯一滚动容器 ------------------------------- */
-
-/* 三面 16px 对齐头部；底部多留 --sp-6，滚到底时最后一行（安装路径）不会压在
-   圆角内侧的 1px 边上。
-   overscroll-behavior: contain —— 正文滚到底不再把滚动接力给窗口：
-   面板视觉上已经是一块独立的碗，碗底滚穿了整页跟着动会破相。 */
-.detail .detail__body {
-  padding: var(--sp-4) var(--sp-4) var(--sp-6);
-  overscroll-behavior: contain;
+@keyframes detail-enter {
+  from { opacity: .65; transform: translateX(5px); }
+  to { opacity: 1; transform: none; }
 }
 
-/* ------------------------------- 简介：随正文一起滚 ------------------------------- */
-
-/* 简介从「标题下、操作栏上的通栏」搬进正文首块。原位置在滚动区**外面**，
-   README 摘出来的简介能到十几行，会把 .detail__body 的可用高度挤成 0；
-   而 .detail 是 overflow:hidden，挤掉之后正文从此滚不到 —— 这是「内容凭空消失」
-   最典型的成因。搬进来以后它跟正文一起滚，正文永远不会被它挤没。
-   左右内边距清零：正文已经给了 16px，再叠一层 12px 就是 28px，比头部还深。 */
-.detail .detail__desc {
-  margin: 0 0 var(--sp-4);
-  padding: 0 0 var(--sp-3);
-  border-bottom-color: var(--gl-bed-edge);
-}
-
-/* 目录补的中文简介下面那行原文（英文）。它是**佐证**不是内容：
-   字号小一档、颜色退到 fg-2（弱化文字 / 元信息 —— 这一档在深色底上是 #6d7788，
-   对衬底的对比度约 3.8:1，比 fg-3「禁用文字」那档明显能读，又低于正文一档），
-   并且不参与上面那条分界线 —— 用户扫一眼就知道这是附注。 */
-.detail .detail__desc-src {
-  margin: calc(-1 * var(--sp-3)) 0 var(--sp-4);
-  color: var(--fg-2);
-  font-size: var(--fs-xs);
-  line-height: 1.55;
-  word-break: break-word;
-}
-
-.detail .detail__desc-src-tag {
-  display: inline-block;
-  margin-right: var(--sp-2);
-  padding: 0 var(--sp-1);
-  border: 1px solid var(--gl-bed-edge);
+.detail__head { display: flex; flex: none; gap: 10px; align-items: flex-start; padding: 25px 14px 17px 18px; }
+.detail__head > :first-child { flex: none; }
+.detail__title { flex: 1; min-width: 0; }
+.detail__close { flex: none; }
+.detail__name { font: 650 19px/1.2 var(--font-ui-display); overflow-wrap: anywhere; }
+.detail__meta { display: flex; gap: 8px; align-items: center; margin-top: 6px; color: var(--fg-2); font-size: 11px; }
+.detail__body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 0 18px 12px; }
+.detail__section { padding: 14px 0; border-top: 1px solid var(--border); min-width: 0; }
+.detail__section h3 { font-size: 13px; font-weight: 650; }
+.detail__section summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  cursor: pointer;
   border-radius: var(--radius-xs);
-  color: var(--fg-1);
-  font-size: var(--fs-xxs);
 }
-
-/* ------------------------------- 换版本面板：固定块 ------------------------------- */
-
-/* 跟在正文之后、操作栏之上：「换版本」按钮在操作栏里，选择器贴着它展开最不容易看漏。
-   每个固定块由**自己上沿**的一条线分界，所以下沿那条线去掉，免得出双线。 */
-.detail .detail__picker {
-  padding: var(--sp-3) var(--sp-4);
-  border-bottom: 0;
-  border-top: 1px solid var(--gl-bed-edge);
+.detail__section summary::-webkit-details-marker { display: none; }
+.detail__section summary:hover { color: var(--accent); }
+.detail__section summary svg { color: var(--fg-2); transition: transform var(--dur-fast); }
+.detail__section:not([open]) summary svg { transform: rotate(-90deg); }
+.detail__version { color: var(--fg-0); display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 15px; margin-top: 8px; overflow-wrap: anywhere; }
+.detail__version svg { color: var(--fg-3); flex: none; }
+.detail__row { display: grid; grid-template-columns: 65px minmax(0, 1fr); gap: 9px; margin-top: 8px; font-size: 12px; }
+.detail__k { color: var(--fg-2); }
+.detail__v { min-width: 0; overflow-wrap: anywhere; color: var(--fg-1); }
+.detail__v > button { max-width: 100%; text-align: left; }
+.detail__aside { display: block; margin-top: 3px; }
+.detail__desc { margin-top: 7px; color: var(--fg-1); font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+.detail__original { margin-top: 7px; font-size: 11px; color: var(--fg-2); }
+.detail__original summary { display: list-item; list-style: revert; width: fit-content; }
+.detail__original p { font-size: 12px; }
+.detail__chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 10px; }
+.detail__chip { color: var(--fg-2); background: var(--bg-3); border-radius: var(--radius-xs); padding: 1px 4px; font-size: 10px; overflow-wrap: anywhere; }
+.detail__upd { color: var(--accent); }
+.detail__err, .detail__check-note { font-size: 12px; margin-top: 7px; overflow-wrap: anywhere; }
+.detail__err { color: var(--danger); }
+.detail__check-note { color: var(--fg-2); }
+.detail__note { margin-top: 8px; }
+.detail__picker { overflow-y: auto; max-height: 48%; padding: 8px 14px; border-top: 1px solid var(--border); }
+.detail__actions {
+  padding: 11px 14px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  background: var(--bg-1);
+  border-top: 1px solid var(--border);
 }
+.detail__action--stack { flex-basis: 100%; justify-content: center; min-height: 34px; overflow-wrap: anywhere; white-space: normal; }
+.detail__actions .icon-btn { width: 29px; height: 29px; }
+.detail__actions .detail__remove { margin-inline-start: auto; }
+.detail__remove:hover:not(:disabled) { color: var(--danger); background: var(--danger-soft); }
 
-/* ------------------------------- 操作栏：底部固定栏 ------------------------------- */
-
-/* 从「标题下面一条」搬到面板底部：按钮不参与滚动，正文滚到哪儿，更新 / 停用 / 卸载
-   都还在视野里；它也就不再和正文抢同一段高度。
-   background 从 --bg-1（实色 #10131a）换成 --gl-panel-inner：面板现在自带衬底，
-   里面再叠一层不透明实色就是透板时代的遗留（浅色主题下会变成一条压不住的白条）。
-   按钮各有自己的底（btn--*），衬底换掉不影响按钮对比度。 */
-.detail .detail__actions {
-  flex: 0 0 auto;
-  padding: var(--sp-2) var(--sp-4);
-  border-bottom: 0;
-  border-top: 1px solid var(--gl-bed-edge);
-  background: var(--gl-panel-inner);
-}
-
-/* ------------------------------- 文字：落在衬底上要读得出来 ------------------------------- */
-
-/* --fg-2（#6d7788）是给旧的 --bg-2 实色面板配的弱化色。现在文字落在一层半透明的
-   --gl-bed-color 上，壁纸一浅，衬底合成值就跟着变凉：最坏情况（白壁纸）下
-   --fg-2 只剩 2.7:1、--fg-3 约 1.3:1，而 --fg-1 还有 5.5:1。
-   行名（当前版本 / spec / homepage …）和分组标题是「读数」，不是装饰，抬到 --fg-1；
-   真正次要的补充说明（.detail__aside，如「spec: ^0.78.1」「下标 2」）留在 --fg-2，
-   那是 :root[data-contrast="high"] 兜底负责的一档，不在这里重复加压。 */
-.detail .detail__k {
-  color: var(--fg-1);
-}
-
-.detail .detail__section .section-title {
-  color: var(--fg-1);
+@media (max-height: 480px) {
+  .detail__head { padding-block: 7px 10px; }
 }

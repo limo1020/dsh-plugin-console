@@ -1,9 +1,10 @@
-import { BrowserWindow, Notification, nativeImage, shell, app } from 'electron'
+import { BrowserWindow, Notification, nativeImage, nativeTheme, shell, app } from 'electron'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { wireWindowState } from './ipc'
 import { assetPath, isQuitting } from './tray'
 import * as settings from './engine/settings'
+import { activity } from './activity'
 
 export const RENDERER_URL = process.env['ELECTRON_RENDERER_URL']
 
@@ -40,6 +41,8 @@ function resolveWindowIcon(): Electron.NativeImage | undefined {
 export function createWindow(): BrowserWindow {
   // 窗口 / 任务栏图标：跟托盘共用同一套 resources 解析（.ico 优先，见 resolveWindowIcon）
   const icon = resolveWindowIcon()
+  const mode = settings.get().appearanceMode
+  const theme = mode === 'system' ? (nativeTheme.shouldUseDarkColors ? 'dark' : 'light') : mode
 
   const win = new BrowserWindow({
     width: 1320,
@@ -48,7 +51,7 @@ export function createWindow(): BrowserWindow {
     minHeight: 660,
     show: false,
     icon,
-    backgroundColor: '#0a0c11',
+    backgroundColor: theme === 'dark' ? '#111110' : '#fbfaf8',
     autoHideMenuBar: true,
     titleBarStyle: 'hidden',
     titleBarOverlay: false,
@@ -78,10 +81,14 @@ export function createWindow(): BrowserWindow {
    * 只要主进程还活着，就不该让一次渲染进程死亡变成「应用消失」：
    * 这里直接 reload 一次，界面会自己回来；真要是主进程被带走，这条也帮不上。
    */
+  let lastRendererCrash = 0
   win.webContents.on('render-process-gone', (_e, details) => {
     console.warn('[窗口] 渲染进程消失：', details)
-    if (isQuitting()) return
-    if (win.isDestroyed()) return
+    activity('app', 'error', '界面渲染进程退出', { detail: `${details.reason} · 退出码 ${details.exitCode}` })
+    const now = Date.now()
+    const retry = now - lastRendererCrash > 10_000
+    lastRendererCrash = now
+    if (isQuitting() || win.isDestroyed() || !retry) return
     setTimeout(() => {
       try {
         if (!win.isDestroyed()) win.webContents.reload()
@@ -89,6 +96,9 @@ export function createWindow(): BrowserWindow {
         console.warn('[窗口] 重建渲染进程失败：', err)
       }
     }, 300)
+  })
+  win.webContents.on('did-fail-load', (_event, code, reason, _url, isMainFrame) => {
+    if (isMainFrame && code !== -3) activity('app', 'error', '界面加载失败', { detail: `${code} · ${reason}` })
   })
 
   win.once('ready-to-show', () => {
@@ -146,7 +156,7 @@ export function createWindow(): BrowserWindow {
   if (RENDERER_URL) {
     win.loadURL(RENDERER_URL)
   } else {
-    win.loadFile(join(__dirname, '../renderer/index.html'))
+    win.loadFile(join(__dirname, '../renderer/index.html'), { query: { theme } })
   }
 
   return win

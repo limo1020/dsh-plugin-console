@@ -17,15 +17,13 @@
  *     同时在排序上把 screenshot / demo / preview 这类路径抬到前面。
  *     三道筛子全灭时退回筛前的候选（宁可给徽章也别给空白），并在 warnings 里说明。
  *  5. 联网一律走 net（httpJson 会按设置里的 proxy 切 Electron session 代理）；
- *     与 icon.ts 一样，二进制 / 纯文本走 electronNet.fetch 并带一条 node:https 直连兜底。
+ *     与图标和版本查询共用网络路由。
  *
  * 依赖方向：gallery → env（profile 目录）、gallery → inventory（pkgDir）、gallery → net（packument）。不反向依赖。
  */
 
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
-import * as https from 'node:https'
-import { net as electronNet } from 'electron'
 
 import { DEFAULT_SETTINGS } from '../../shared/ipc'
 import type { AppSettings, GalleryImage, GalleryResult } from '../../shared/types'
@@ -388,59 +386,7 @@ interface TextResult {
   error: string | null
 }
 
-/** node:https 直连兜底（不代理） */
-function httpsBuffer(
-  url: string,
-  timeoutMs: number
-): Promise<{ ok: boolean; status: number; buf: Buffer | null; error: string | null }> {
-  return new Promise((resolve) => {
-    let settled = false
-    const done = (v: { ok: boolean; status: number; buf: Buffer | null; error: string | null }): void => {
-      if (!settled) {
-        settled = true
-        resolve(v)
-      }
-    }
-    try {
-      const u = new URL(url)
-      if (u.protocol !== 'https:') {
-        done({ ok: false, status: 0, buf: null, error: `直连兜底只支持 https（当前 ${u.protocol}）` })
-        return
-      }
-      const req = https.request(
-        {
-          protocol: u.protocol,
-          hostname: u.hostname,
-          port: u.port || 443,
-          path: `${u.pathname}${u.search}`,
-          method: 'GET',
-          headers: { 'User-Agent': UA, Accept: '*/*', Host: u.host },
-          timeout: timeoutMs
-        },
-        (res) => {
-          const chunks: Buffer[] = []
-          res.on('data', (c: Buffer | string) => chunks.push(typeof c === 'string' ? Buffer.from(c) : c))
-          res.on('end', () => {
-            const status = res.statusCode ?? 0
-            if (status < 200 || status >= 300) {
-              done({ ok: false, status, buf: null, error: `HTTP ${status}` })
-              return
-            }
-            done({ ok: true, status, buf: Buffer.concat(chunks), error: null })
-          })
-          res.on('error', (e: unknown) => done({ ok: false, status: 0, buf: null, error: `读取响应失败：${shortMsg(e)}` }))
-        }
-      )
-      req.on('timeout', () => req.destroy(new Error(`请求超时（${timeoutMs}ms）`)))
-      req.on('error', (e: unknown) => done({ ok: false, status: 0, buf: null, error: `直连请求失败：${shortMsg(e)}` }))
-      req.end()
-    } catch (e) {
-      done({ ok: false, status: 0, buf: null, error: `URL 解析失败：${shortMsg(e)}` })
-    }
-  })
-}
-
-/** 抓二进制：electronNet.fetch 优先（继承代理），失败退 node:https 直连 */
+/** 下载并检查 README 或图集数据大小。 */
 async function fetchBuffer(
   url: string,
   maxBytes: number,
@@ -448,39 +394,20 @@ async function fetchBuffer(
 ): Promise<{ ok: boolean; miss: boolean; buf: Buffer | null; error: string | null }> {
   const tooBig = (size: number): string => `文件超过 ${mb(maxBytes)} MB（实际 ${mb(size)} MB），已放弃`
 
-  let buf: Buffer | null = null
   try {
-    const res = await electronNet.fetch(url, {
-      method: 'GET',
-      headers: { 'User-Agent': UA, Accept: accept },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(REMOTE_TIMEOUT_MS)
-    })
-    if (res.status === 404 || res.status === 410) return { ok: false, miss: true, buf: null, error: null }
-    if (res.status < 200 || res.status >= 300) {
-      return { ok: false, miss: false, buf: null, error: `HTTP ${res.status}` }
-    }
-    const len = Number(res.headers.get('content-length') ?? '')
-    if (Number.isFinite(len) && len > maxBytes) return { ok: false, miss: false, buf: null, error: tooBig(len) }
-    buf = Buffer.from(await res.arrayBuffer())
+    return await net.fetchWithRoute(url, { headers: { 'User-Agent': UA, Accept: accept } }, async (res) => {
+      if (res.status === 404 || res.status === 410) return { ok: false, miss: true, buf: null, error: null }
+      if (!res.ok) return { ok: false, miss: false, buf: null, error: `HTTP ${res.status}` }
+      const len = Number(res.headers.get('content-length'))
+      if (len > maxBytes) return { ok: false, miss: false, buf: null, error: tooBig(len) }
+      const buf = Buffer.from(await res.arrayBuffer())
+      if (!buf.length) return { ok: false, miss: false, buf: null, error: '远端返回了空内容' }
+      if (buf.length > maxBytes) return { ok: false, miss: false, buf: null, error: tooBig(buf.length) }
+      return { ok: true, miss: false, buf, error: null }
+    }, REMOTE_TIMEOUT_MS)
   } catch (e) {
-    const primary = shortMsg(e)
-    const fallback = await httpsBuffer(url, Math.min(REMOTE_TIMEOUT_MS, 8000))
-    if (fallback.status === 404 || fallback.status === 410) return { ok: false, miss: true, buf: null, error: null }
-    if (!fallback.ok || !fallback.buf) {
-      return {
-        ok: false,
-        miss: false,
-        buf: null,
-        error: `请求失败：${primary}；直连兜底也失败：${fallback.error ?? '未知原因'}`
-      }
-    }
-    buf = fallback.buf
+    return { ok: false, miss: false, buf: null, error: `请求失败：${shortMsg(e)}` }
   }
-
-  if (!buf || buf.length === 0) return { ok: false, miss: false, buf: null, error: '远端返回了空内容' }
-  if (buf.length > maxBytes) return { ok: false, miss: false, buf: null, error: tooBig(buf.length) }
-  return { ok: true, miss: false, buf, error: null }
 }
 
 /** 抓纯文本（README）。注意不能走 net.httpJson —— 它会把 README 当 JSON 解析掉。 */

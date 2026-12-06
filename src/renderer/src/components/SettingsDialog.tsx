@@ -239,27 +239,17 @@ export function SettingsDialog() {
     const n = Number(concurrency)
     const normalizedProxy = normalizeProxyInput(draft.proxy)
     const patch: Partial<AppSettings> = {
-      ...draft,
+      dshHome: draft.dshHome,
+      installRoot: draft.installRoot,
+      registry: draft.registry,
+      extraPnpmArgs: draft.extraPnpmArgs,
+      autoFallback: draft.autoFallback,
+      forceBundle: draft.forceBundle,
+      defaultProfile: draft.defaultProfile,
+      minimizeToTray: draft.minimizeToTray,
       proxy: normalizedProxy || null,
       concurrency: Number.isFinite(n) && n > 0 ? Math.floor(n) : settings.concurrency
     }
-    /*
-     * 壁纸已经改成「点了立即生效」，所以这里通常不能再把它塞进 patch。
-     *
-     * 副作用是真会发生的：主进程的 settingsSet 看到 patch.wallpaper !== undefined，
-     * 又会在「跟随壁纸自动调整」开着时补一次 applyAutoFit —— 而 applyAutoFit 会把
-     * accent / ambient / sidebarOpacity / sidebarBlur / maskDark / maskLight 整套
-     * 覆盖回它算出来的值。后果是：用户刚拖好的遮罩滑杆被算回去，材质被算第二遍，
-     * 还会多一次落盘。所以只在「草稿里的壁纸和主进程当前的不一致」时才随保存提交
-     * （正常流程走不到这一步，走到了说明壁纸在别处被换过，那时得让草稿赢一次）。
-     */
-    /*
-     * 外观字段现在都是「改一下就写盘」，草稿里这批值等于主进程里的真值，
-     * 所以整份 draft 照旧提交也不会把新值写回旧值 —— 主进程是先合并再归一化，
-     * 同一份值再写一遍结果不变，只是多一次落盘。
-     * 真正要防的是壁纸那一项，理由见下。
-     */
-    if ((draft.wallpaper?.id ?? null) === (settings.wallpaper?.id ?? null)) delete patch.wallpaper
 
     const ok = await actions.saveSettings(patch)
     setSaving(false)
@@ -344,7 +334,6 @@ export function SettingsDialog() {
     }
   }
 
-  /** 「重新检测」：清缓存重跑完整探测，结果进草稿 + 就地摘要（保存才落盘） */
   const onRedetect = async () => {
     if (!redetect) return
     setRedetecting(true)
@@ -352,22 +341,7 @@ export function SettingsDialog() {
     try {
       const info = await redetect()
       setRedetected(info)
-      if (info.installRoot || info.dshHome) {
-        /* 先说再改：输入框自己变了却没人解释，用户会以为是被谁改掉的 */
-        actions.toast('info', '已把检测到的路径填进上面的输入框', '点「保存」才真正生效。')
-        if (info.installRoot) set('installRoot', info.installRoot)
-        if (info.dshHome) set('dshHome', info.dshHome)
-      }
-      /* 探测到了 DSH_HOME 却找不到安装根，是**最常见也最无害**的一种：
-       * 装插件只用 .dsh，安装根只喂「启动 / 退出 DSH」。这句要说清，
-       * 否则用户会以为环境还没配好，接着去折腾一个根本不影响装包的字段。 */
-      if (info.dshHome && !info.installRoot) {
-        actions.toast(
-          'info',
-          '装插件不受影响',
-          '没找到 DSH 桌面端的安装目录 —— 那只影响「启动 / 退出 DSH」两个按钮。'
-        )
-      }
+      actions.applyRuntime(info)
     } catch (e: unknown) {
       setRedetectError(toMessage(e))
     } finally {
@@ -450,7 +424,7 @@ export function SettingsDialog() {
               {section === 'appearance' ? (
                 <>
                   {/* 深浅模式从「行为」组挪过来：它就是外观的一部分 */}
-                  <AppearanceSettings draft={draft} set={set} replaceDraft={setDraft} />
+                  <AppearanceSettings draft={draft} replaceDraft={setDraft} />
                 </>
               ) : null}
 
@@ -684,7 +658,7 @@ export function SettingsDialog() {
             </label>
 
             <label className="field">
-              <span className="field__label">proxy</span>
+              <span className="field__label">代理端口或地址</span>
               <div className="field__row">
                 <input
                   className="input input--mono"
@@ -695,8 +669,8 @@ export function SettingsDialog() {
                     set('proxy', e.target.value)
                   }}
                   spellCheck={false}
-                  placeholder="http://127.0.0.1:7890"
-                  aria-label="proxy"
+                  placeholder="http://127.0.0.1:65535"
+                  aria-label="代理端口或地址"
                 />
                 <button
                   type="button"
@@ -710,7 +684,7 @@ export function SettingsDialog() {
                 </button>
               </div>
               <span className="field__hint">
-                填端口（如 7890）或 127.0.0.1:7890 都行，会自动补成 http://。留空 = 直连。
+                支持本机端口或完整代理地址。留空时直接联网。
               </span>
 
               {/* 测试结果就地显示在输入框下面，不走 toast */}
@@ -763,6 +737,12 @@ export function SettingsDialog() {
                   </span>
                 )
               ) : null}
+            </label>
+
+            <label className="appearance__switch">
+              <input type="checkbox" checked={draft.autoFallback}
+                onChange={(event) => set('autoFallback', event.target.checked)} />
+              代理不可用时回退直连
             </label>
 
             <label className="field">

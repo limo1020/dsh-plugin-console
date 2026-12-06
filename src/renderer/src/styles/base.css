@@ -30,8 +30,8 @@ body {
   font-family: var(--font-ui);
   font-size: var(--fs-md);
   line-height: 1.5;
-  color: var(--fg-0);
-  background: var(--bg-0);
+  color: var(--fg-0, #f2f1ee);
+  background: var(--bg-0, #111110);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   overflow: hidden; /* 应用自己管滚动，body 不许滚 */
@@ -471,15 +471,18 @@ button:disabled,
   min-width: 0;
 }
 
+/* 字段标签就是「这一行叫什么」，不是章节标题。
+ * 原来这里是 uppercase + letter-spacing .03em —— 那套排版来自英文后台模板
+ * （全大写小标签是英文 UI 的层级手段）。中文没有大小写，text-transform 在这里
+ * 等于什么都没做，只留下一个误导后来人的声明；letter-spacing 则把汉字拉开，
+ * 13px 的字一散就显得松垮。层级改由「更小 + 更淡」承担。 */
 .field__label {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   font-size: var(--fs-xs);
   font-weight: 600;
-  letter-spacing: 0.03em;
   color: var(--fg-1);
-  text-transform: uppercase;
 }
 
 .field__row {
@@ -522,57 +525,55 @@ button:disabled,
 
 /* ------------------------------- 徽章 ------------------------------- */
 
+/* 徽章是**状态**的载体，不是标签装饰。
+ * 去 uppercase / letter-spacing 的理由同 .field__label：中文没大小写，
+ * 那条声明是英文模板的残留；字距拉开后 11px 的徽章文字直接散掉。
+ * 语义色只准出现在文字上（--badge-* 走 color），不再铺底色、不再描边 ——
+ * 一列插件行里如果每行的徽章都带底色和彩色边框，读者的注意力会被吸到
+ * 「哪一行有彩色块」而不是「哪一行有要紧的状态」。 */
 .badge {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  height: 17px;
-  padding: 0 var(--space-2);
+  height: 18px;
+  padding: 0 6px;
   border-radius: var(--radius-xs);
   border: 1px solid var(--border);
-  background: var(--bg-2);
+  background: transparent;
   color: var(--fg-1);
   font-size: var(--fs-xxs);
   font-weight: 600;
-  letter-spacing: 0.02em;
   white-space: nowrap;
-  text-transform: uppercase;
 }
 
 .badge--accent {
   color: var(--accent);
-  background: var(--accent-soft);
   border-color: var(--accent-line);
 }
 
 .badge--ok {
   color: var(--ok);
-  background: var(--ok-soft);
   border-color: var(--ok-line);
 }
 
 .badge--warn {
   color: var(--warn);
-  background: var(--warn-soft);
   border-color: var(--warn-line);
 }
 
 .badge--danger {
   color: var(--danger);
-  background: var(--danger-soft);
   border-color: var(--danger-line);
 }
 
 .badge--muted {
   color: var(--fg-2);
-  background: transparent;
   border-color: var(--border-soft);
 }
 
 .badge--mono {
   font-family: var(--font-mono);
-  text-transform: none;
-  letter-spacing: 0;
+  font-weight: 500;
 }
 
 /* ------------------------------- 工具类 ------------------------------- */
@@ -580,7 +581,6 @@ button:disabled,
 .mono {
   font-family: var(--font-mono);
   font-size: var(--fs-sm);
-  letter-spacing: -0.01em;
 }
 
 .muted {
@@ -644,16 +644,18 @@ button:disabled,
   font-size: var(--fs-xxs);
 }
 
+/* 分组标题：这是三处大写标签里的最后一处，也是最该改的一处 ——
+ * 它出现在每一页的每个分区上，出现频率最高。
+ * 分区标题的层级来自「它是这一组里唯一的一行 12px 加粗 + 上下留白」，
+ * 不来自 letter-spacing。 */
 .section-title {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-2) 0;
   font-size: var(--fs-xs);
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--fg-2);
+  font-weight: 600;
+  color: var(--fg-1);
 }
 
 .divider {

@@ -13,8 +13,7 @@
  *
  * 设计要点（跟 net.ts / icon.ts 保持一致）：
  * - 只借 `net.httpJson` 做 JSON 请求 —— 它内部会 `applyProxy()`，所以「设置 → 代理」自动生效；
- *   二进制的 tarball 走 electron `net.fetch`（同一个 session，代理同样生效），
- *   抛异常时降级 node:https 直连，再失败才认输。
+ *   二进制 tarball 与市场元数据共用代理路由。
  * - 模块级内存缓存 + inflight 并发去重 + 磁盘缓存，任何失败路径都不抛，只给中文串。
  * - 磁盘缓存只在**抓到非空 plugins** 时才写（半截数据不许覆盖掉一份好目录）。
  */
@@ -22,12 +21,10 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
-import * as https from 'node:https'
-import { net as electronNet } from 'electron'
 
 import type { MarketCategory, MarketEntry, MarketList } from '../../shared/types'
 import { listPlugins } from './inventory'
-import { httpJson } from './net'
+import { fetchWithRoute, httpJson } from './net'
 import { get as getSettings, getSettingsPath } from './settings'
 
 /* ------------------------------------------------------------------ *
@@ -310,82 +307,18 @@ export function clearMarketCache(): void {
  * 网络：二进制下载 + 零依赖 tar 读取
  * ------------------------------------------------------------------ */
 
-/** node:https 直连兜底（不代理），跟 icon.ts 的做法一致 */
-function httpsBuffer(
-  url: string,
-  timeoutMs: number
-): Promise<{ ok: boolean; status: number; buf: Buffer | null; error: string | null }> {
-  return new Promise((resolve) => {
-    let settled = false
-    const done = (v: { ok: boolean; status: number; buf: Buffer | null; error: string | null }): void => {
-      if (!settled) {
-        settled = true
-        resolve(v)
-      }
-    }
-    try {
-      const u = new URL(url)
-      const req = https.request(
-        {
-          protocol: u.protocol,
-          hostname: u.hostname,
-          port: u.port || 443,
-          path: `${u.pathname}${u.search}`,
-          method: 'GET',
-          headers: { 'User-Agent': UA, Accept: '*/*', Host: u.host },
-          timeout: timeoutMs
-        },
-        (res) => {
-          const chunks: Buffer[] = []
-          res.on('data', (c: Buffer | string) => chunks.push(typeof c === 'string' ? Buffer.from(c) : c))
-          res.on('end', () => {
-            const status = res.statusCode ?? 0
-            if (status < 200 || status >= 300) {
-              done({ ok: false, status, buf: null, error: `HTTP ${status}` })
-              return
-            }
-            done({ ok: true, status, buf: Buffer.concat(chunks), error: null })
-          })
-          res.on('error', (e: unknown) =>
-            done({ ok: false, status: 0, buf: null, error: `读取响应失败：${shortMsg(e)}` })
-          )
-        }
-      )
-      req.on('timeout', () => req.destroy(new Error(`请求超时（${timeoutMs}ms）`)))
-      req.on('error', (e: unknown) => done({ ok: false, status: 0, buf: null, error: `直连请求失败：${shortMsg(e)}` }))
-      req.end()
-    } catch (e) {
-      done({ ok: false, status: 0, buf: null, error: `URL 解析失败：${shortMsg(e)}` })
-    }
-  })
-}
-
-/** 下载一个二进制（走 electron net，因此吃 session 代理）；永不抛 */
+/** 下载市场数据包并保留 HTTP 状态供上层诊断。 */
 async function httpBuffer(
   url: string,
   timeoutMs: number
 ): Promise<{ ok: boolean; status: number; buf: Buffer | null; error: string | null }> {
   try {
-    const res = await electronNet.fetch(url, {
-      method: 'GET',
-      headers: { 'User-Agent': UA, Accept: '*/*' },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(timeoutMs)
-    })
-    const status = res.status
-    if (status < 200 || status >= 300) return { ok: false, status, buf: null, error: `HTTP ${status}` }
-    const ab = await res.arrayBuffer()
-    return { ok: true, status, buf: Buffer.from(ab), error: null }
+    return await fetchWithRoute(url, { headers: { 'User-Agent': UA, Accept: '*/*' } }, async (res) => {
+      if (!res.ok) return { ok: false, status: res.status, buf: null, error: `HTTP ${res.status}` }
+      return { ok: true, status: res.status, buf: Buffer.from(await res.arrayBuffer()), error: null }
+    }, timeoutMs)
   } catch (e) {
-    const primary = shortMsg(e)
-    const fallback = await httpsBuffer(url, timeoutMs)
-    if (fallback.ok) return fallback
-    return {
-      ok: false,
-      status: fallback.status,
-      buf: null,
-      error: `请求失败：${primary}；直连兜底也失败：${fallback.error ?? '未知原因'}`
-    }
+    return { ok: false, status: 0, buf: null, error: `请求失败：${shortMsg(e)}` }
   }
 }
 

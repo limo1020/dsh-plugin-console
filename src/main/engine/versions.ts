@@ -13,14 +13,10 @@
  *   - 所有条目只描述事实，不做安装动作；真正执行由 ops.ts 负责。
  */
 
-import { existsSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
-import { delimiter, join } from 'node:path'
-
 import type { ParsedSpec, VersionList, VersionOption } from '../../shared/types'
 import { listPlugins } from './inventory'
 import * as net from './net'
-import * as pnpm from './pnpm'
+import { readGitRefs } from './remote'
 import { get as getSettings } from './settings'
 import { parseSpec } from './spec'
 import { compareVersions } from './updates'
@@ -134,15 +130,6 @@ function registryBase(): string {
     return clean.replace(/\/+$/, '') || DEFAULT_REGISTRY
   } catch {
     return DEFAULT_REGISTRY
-  }
-}
-
-function proxyOf(): string | null {
-  try {
-    const p = getSettings().proxy
-    return typeof p === 'string' && p.trim() ? p.trim() : null
-  } catch {
-    return null
   }
 }
 
@@ -402,76 +389,6 @@ async function npmList(pkgName: string, current: string | null): Promise<Version
  * ------------------------------------------------------------------ */
 
 /** git 的绝对路径缓存（undefined = 还没探过；null = 探过没有） */
-let gitPathCache: string | null | undefined
-
-function gitCandidates(): string[] {
-  const out: string[] = []
-  const pf = process.env['ProgramFiles']
-  const pf86 = process.env['ProgramFiles(x86)']
-  const local = process.env['LOCALAPPDATA']
-
-  if (pf) {
-    out.push(join(pf, 'Git', 'cmd', 'git.exe'))
-    out.push(join(pf, 'Git', 'bin', 'git.exe'))
-  }
-  if (pf86) {
-    out.push(join(pf86, 'Git', 'cmd', 'git.exe'))
-    out.push(join(pf86, 'Git', 'bin', 'git.exe'))
-  }
-  if (local) out.push(join(local, 'Programs', 'Git', 'cmd', 'git.exe'))
-  out.push(join(homedir(), 'scoop', 'shims', 'git.exe'))
-  out.push(join(homedir(), '.local', 'bin', 'git.exe'))
-
-  // PATH 里再扫一遍（装到非标准位置的机器）
-  const pathVar = process.env['PATH'] ?? process.env['Path'] ?? ''
-  for (const dir of pathVar.split(delimiter)) {
-    if (!dir) continue
-    out.push(join(dir, 'git.exe'))
-    out.push(join(dir, 'git'))
-  }
-  return out
-}
-
-/**
- * 找 git 可执行文件。
- *
- * 为什么不能直接把 'git' 丢给 pnpm.runCommand：它会先做 existsSync(cmd) ，
- * 相对路径在 Electron 里必然查不到，会直接以「找不到自带 node/pnpm」收尾 —— 那是给 node/pnpm 的提示，
- * 对 git 是误导。所以这里先解析成绝对路径。
- */
-function resolveGitPath(): string | null {
-  if (gitPathCache !== undefined) return gitPathCache
-  let found: string | null = null
-  for (const candidate of gitCandidates()) {
-    try {
-      if (candidate && existsSync(candidate)) {
-        found = candidate
-        break
-      }
-    } catch {
-      /* 单个候选路径探测失败不影响继续找 */
-    }
-  }
-  gitPathCache = found
-  return found
-}
-
-/** 子进程 env：显式带代理 + 关掉一切交互式提示 */
-function gitEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env }
-  const proxy = proxyOf()
-  if (proxy) {
-    env.HTTP_PROXY = proxy
-    env.HTTPS_PROXY = proxy
-    env.http_proxy = proxy
-    env.https_proxy = proxy
-  }
-  env.GIT_TERMINAL_PROMPT = '0' // 私有仓库别卡在密码提示上
-  env.GIT_ASKPASS = 'echo'
-  env.LC_ALL = 'C' // 输出保持英文，好解析
-  return env
-}
-
 interface GitRefs {
   defaultBranch: string | null
   branches: string[]
@@ -534,55 +451,28 @@ function byNameAsc(a: string, b: string): number {
 }
 
 /** `--refs` 会把 HEAD 的 symref 行滤掉，那就单独问一次 HEAD */
-async function askDefaultBranch(gitPath: string, url: string): Promise<string | null> {
-  try {
-    const handle = pnpm.runCommand(gitPath, ['ls-remote', '--symref', url, 'HEAD'], {
-      cwd: tmpdir(),
-      env: gitEnv(),
-      timeoutMs: GIT_HEAD_TIMEOUT_MS
-    })
-    const { code, log } = await handle.done
-    if (code !== 0) return null
-    const m = /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/m.exec(log ?? '')
-    return m && m[1] ? m[1] : null
-  } catch {
-    return null
-  }
+async function askDefaultBranch(url: string): Promise<string | null> {
+  const result = await readGitRefs(url, ['--symref'], ['HEAD'], GIT_HEAD_TIMEOUT_MS)
+  if (!result.ok) return null
+  return /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/m.exec(result.log)?.[1] ?? null
 }
 
 async function gitList(raw: string, parsed: ParsedSpec, current: string | null): Promise<VersionList> {
   const name = repoNameOf(parsed, raw)
   const url = remoteUrlOf(raw, parsed)
 
-  const gitPath = resolveGitPath()
-  if (!gitPath) {
+  const result = await readGitRefs(url, ['--symref', '--refs', '--heads', '--tags'], [], GIT_TIMEOUT_MS)
+  if (!result.ok) {
     return makeList({
       kind: 'git',
       name,
       current,
-      error: '读取远端分支和标签失败：没找到 git 命令（试过常见安装位置和 PATH）',
+      error: `读取远端分支和标签失败：${snippet(result.error)}`,
       warnings: [GIT_WARN]
     })
   }
 
-  const handle = pnpm.runCommand(gitPath, ['ls-remote', '--symref', '--refs', '--heads', '--tags', url], {
-    cwd: tmpdir(),
-    env: gitEnv(),
-    timeoutMs: GIT_TIMEOUT_MS
-  })
-  const { code, log } = await handle.done
-
-  if (code !== 0) {
-    return makeList({
-      kind: 'git',
-      name,
-      current,
-      error: `读取远端分支和标签失败：${snippet(log)}`,
-      warnings: [GIT_WARN]
-    })
-  }
-
-  const refs = parseLsRemote(log)
+  const refs = parseLsRemote(result.log)
   if (refs.branches.length === 0 && refs.tags.length === 0) {
     return makeList({
       kind: 'git',
@@ -592,7 +482,7 @@ async function gitList(raw: string, parsed: ParsedSpec, current: string | null):
     })
   }
 
-  const defaultBranch = refs.defaultBranch ?? (await askDefaultBranch(gitPath, url))
+  const defaultBranch = refs.defaultBranch ?? (await askDefaultBranch(url))
 
   /* ---------- 标签：semver 降序在前，解析不出的按名字倒序跟在后面 ---------- */
 

@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-console",
   "productName": "DSH 插件台",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "private": true,
   "description": "DSH 插件台 — 查看已装插件、检查更新、卸载、从 GitHub / npm 自定义安装",
   "author": "YG",
@@ -22,6 +22,7 @@
     "electron": "^45.2.1",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
+    "lucide-react": "^1.88.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "typescript": "^5.9.3",

@@ -58,8 +58,6 @@ const MAX_LOGS = 4000
  */
 export const FALLBACK_SETTINGS: AppSettings = {
   ...DEFAULT_SETTINGS,
-  wallpaper: null,
-  wallpaperAdjust: { ...DEFAULT_SETTINGS.wallpaperAdjust },
   customThemes: []
 }
 
@@ -202,6 +200,7 @@ export interface UpdateSnapshot {
   updateAvailable: boolean
   updateKind: UpdateKind
   updateError: string | null
+  updateCheckResult?: PluginRecord['updateCheckResult']
   /**
    * 本地 tarball 追到远程 tag 时，更新要用哪个 spec（`github:owner/repo#v1.6.70`）。
    * 为什么必须一起存：主进程重读磁盘时不知道这件事（那要联网），
@@ -371,12 +370,13 @@ function snapshotOf(rec: PluginRecord): UpdateSnapshot | null {
     updateAvailable: rec.updateAvailable,
     updateKind: rec.updateKind,
     updateError: rec.updateError,
+    updateCheckResult: rec.updateCheckResult,
     remoteSpec: rec.remoteSpec,
     checkedAt: rec.checkedAt
   }
 }
 
-/** 结论 → 记录上那五个字段（为什么不用 patchRecord：那个在主进程，渲染层只有记录） */
+/** 把已缓存的更新结论合并回当前清单。 */
 function withSnapshot(rec: PluginRecord, snap: UpdateSnapshot): PluginRecord {
   return {
     ...rec,
@@ -384,6 +384,7 @@ function withSnapshot(rec: PluginRecord, snap: UpdateSnapshot): PluginRecord {
     updateAvailable: snap.updateAvailable,
     updateKind: snap.updateKind,
     updateError: snap.updateError,
+    updateCheckResult: snap.updateCheckResult,
     remoteSpec: snap.remoteSpec ?? rec.remoteSpec,
     checkedAt: snap.checkedAt
   }
@@ -558,7 +559,7 @@ function manifestFailureDetail(result: OpResult): string | null {
 function reducer(state: ConsoleState, action: Action): ConsoleState {
   switch (action.type) {
     case 'ready':
-      return { ...state, ready: true }
+      return { ...state, ready: true, fatal: null }
 
     case 'fatal':
       return { ...state, fatal: action.message, ready: true }
@@ -573,8 +574,9 @@ function reducer(state: ConsoleState, action: Action): ConsoleState {
       return { ...state, profiles: action.value }
 
     case 'activeProfile':
-      /* 换 profile 顺手清勾选：勾选是按包名记的，另一个 profile 里的同名包完全是另一个东西 */
-      return { ...state, activeProfile: action.name, picks: [] }
+      return state.activeProfile === action.name ? state : {
+        ...state, activeProfile: action.name, selectedId: null, picks: []
+      }
 
     case 'pluginsStart':
       return { ...state, pluginsLoading: true, pluginsError: null }
@@ -585,9 +587,13 @@ function reducer(state: ConsoleState, action: Action): ConsoleState {
        * 所以在这里缝回来 —— 否则点一次 ⟳刷新 就等于把半分钟的检查成果扔掉，
        * 用户还得再查一遍才知道哪些能更新。 */
       const woven = weaveUpdates(action.value, state.updates, state.activeProfile)
+      const first = state.plugins.length === 0 && !state.selectedId
+        ? woven.plugins.find((plugin) => plugin.installed && !plugin.builtin)?.id ?? null
+        : state.selectedId
       return {
         ...state,
         plugins: woven.plugins,
+        selectedId: woven.plugins.some((plugin) => plugin.id === first) ? first : null,
         updates: woven.updates,
         pluginsLoading: false,
         pluginsError: null,
@@ -825,7 +831,7 @@ export function filterPlugins(
 
 /** 「更新失败」徽章用：检查过但失败了 */
 export function hasUpdateError(rec: PluginRecord): boolean {
-  return rec.checkedAt !== null && !!rec.updateError
+  return rec.updateCheckResult ? rec.updateCheckResult === 'error' : rec.checkedAt !== null && !!rec.updateError
 }
 
 /**
@@ -895,6 +901,7 @@ function updateSpecs(list: PluginRecord[]): Record<string, string> | undefined {
 
 export interface ConsoleActions {
   refreshEnv: () => Promise<void>
+  redetectEnvironment: () => Promise<void>
   /** silent：调用方自己已经给过反馈时用（外观类操作各有一句更具体的提示） */
   reloadAll: (opts?: { silent?: boolean }) => Promise<void>
   /**
@@ -1002,6 +1009,8 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, INITIAL_STATE)
 
   const stateRef = useRef(state)
+  const pluginLoadSeq = useRef(0)
+  const envLoadSeq = useRef(0)
   stateRef.current = state
 
   const confirmResolver = useRef<((ok: boolean) => void) | null>(null)
@@ -1093,6 +1102,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
 
   const loadPlugins = useCallback(
     async (profile?: string, opts?: { deep?: boolean }) => {
+      const seq = ++pluginLoadSeq.current
       const target = profile ?? stateRef.current.activeProfile
       if (!target) {
         dispatch({ type: 'plugins', value: [] })
@@ -1101,8 +1111,9 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       dispatch({ type: 'pluginsStart' })
       try {
         const list = await api().plugins(target, { deep: opts?.deep ?? false })
-        dispatch({ type: 'plugins', value: list })
+        if (seq === pluginLoadSeq.current) dispatch({ type: 'plugins', value: list })
       } catch (err) {
+        if (seq !== pluginLoadSeq.current) return
         const message = toMessage(err)
         dispatch({ type: 'pluginsError', message })
         toast('error', '读取插件列表失败', message)
@@ -1112,10 +1123,14 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   )
 
   const refreshEnv = useCallback(async () => {
+    const seq = ++envLoadSeq.current
     try {
-      const [runtime, profiles] = await Promise.all([api().runtimeInfo(), api().profiles()])
+      const runtime = await api().runtimeInfo()
+      const profiles = await api().profiles()
+      if (seq !== envLoadSeq.current) return
       dispatch({ type: 'runtime', value: runtime })
       dispatch({ type: 'profiles', value: profiles })
+      dispatch({ type: 'ready' })
 
       const current = stateRef.current.activeProfile
       const preferred = stateRef.current.settings?.defaultProfile ?? null
@@ -1130,9 +1145,11 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
         await loadPlugins(pick)
       } else {
         dispatch({ type: 'activeProfile', name: null })
+        pluginLoadSeq.current++
         dispatch({ type: 'plugins', value: [] })
       }
     } catch (err) {
+      if (seq !== envLoadSeq.current) return
       const message = toMessage(err)
       // 环境探测整体失败 = 找不到 DSH，属于 fatal 级
       dispatch({ type: 'fatal', message })
@@ -1140,13 +1157,21 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     }
   }, [loadPlugins, toast])
 
+  const redetectEnvironment = useCallback(async () => {
+    try {
+      await api().envRedetect()
+      await refreshEnv()
+    } catch (err) {
+      toast('error', '重新检测失败', toMessage(err))
+    }
+  }, [refreshEnv, toast])
+
   const reloadAll = useCallback(
     async (opts?: { silent?: boolean }) => {
       /* 这里以前只 refreshEnv（环境 + 插件列表），于是外观类操作全成了哑炮：
-       * wallpaperSet / wallpaperAutoFit / themeApply 都是「写进主进程的设置、
-       * 再由渲染层读 state.settings 渲染」，settings 不重读，界面就一动不动 ——
-       * 用户点了壁纸缩略图，只看到一句「已刷新 · 环境与插件列表已重新拉取」，
-       * 而背景根本没换。设置必须跟着一起重读。 */
+       * themeApply 是「写进主进程的设置、再由渲染层读 state.settings 渲染」，
+       * settings 不重读，界面就一动不动 —— 用户点了主题卡，只看到一句
+       * 「已刷新 · 环境与插件列表已重新拉取」，而配色根本没换。设置必须跟着一起重读。 */
       try {
         const settings = await api().settingsGet()
         dispatch({ type: 'settings', value: settings })
@@ -1177,7 +1202,6 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
         if (!alive) return
         dispatch({ type: 'settings', value: settings })
         await refreshEnv()
-        if (alive) dispatch({ type: 'ready' })
       } catch (err) {
         if (alive) dispatch({ type: 'fatal', message: toMessage(err) })
       }
@@ -1255,19 +1279,6 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
      * 那时安装根还是空的 —— 一律说「已自动找到 DSH」会让用户以为启动按钮也能用了。 */
     const offEnv = d.onEnvChanged((info) => {
       dispatch({ type: 'runtime', value: info })
-      const runOk = Boolean(info.nodePath && info.pnpmPath)
-      if (runOk && info.installRoot) {
-        toast('success', '已自动找到 DSH', `${info.installRoot}（来源：${info.installRootFrom ?? '探测'}）`)
-      } else if (runOk) {
-        toast(
-          'success',
-          '装插件的环境已就绪',
-          `运行时在 ${info.dshHome ?? '.dsh'}（还没找到桌面端安装目录，那只影响「启动 / 退出 DSH」）`
-        )
-      } else {
-        /* node/pnpm 还没齐 —— 别报喜。只把状态换掉，等下一轮。 */
-        toast('info', '环境有变化', '还在找 .dsh 里的 Node / pnpm 运行时。')
-      }
       void reloadAll({ silent: true })
     })
 
@@ -1311,10 +1322,10 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
         const map = await api().checkUpdates(profile, names)
         const patched = Object.values(map)
         if (patched.length > 0) dispatch({ type: 'pluginsPatch', value: patched })
-        const failed = patched.filter((p) => !!p.updateError).length
+        const failed = patched.filter(hasUpdateError).length
         const updatable = patched.filter((p) => p.updateAvailable).length
         if (failed > 0) {
-          toast('warn', `更新检查完成，${failed} 个包查询失败`, '失败原因见每行的「更新失败」标记')
+          toast('warn', `更新检查完成，${failed} 个包查询失败`, '失败原因可在插件详情和运行日志中查看')
         } else {
           toast('success', `更新检查完成`, `${updatable} 个可更新 / 共 ${patched.length} 个`)
         }
@@ -1899,6 +1910,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const actions = useMemo<ConsoleActions>(
     () => ({
       refreshEnv,
+      redetectEnvironment,
       reloadAll,
       applySettings,
       selectProfile,
@@ -1945,6 +1957,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     }),
     [
       refreshEnv,
+      redetectEnvironment,
       reloadAll,
       applySettings,
       selectProfile,

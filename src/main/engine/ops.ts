@@ -37,6 +37,7 @@ import * as updates from './updates'
 import * as manifest from './manifest'
 import { compareVersions } from './updates'
 import { latestGitTag } from './remote'
+import { ensureHealthy } from './nethealth'
 import { addBundle, backupProfilePkg, bundleIndexOf, getBundles, readProfilePkg, removeBundle } from './bundles'
 
 /* ------------------------------------------------------------------ *
@@ -226,6 +227,9 @@ function chunkToLines(onLine: (line: string, channel: 'stdout' | 'stderr') => vo
  */
 async function runPnpmOp(ctx: Ctx, hooks: OpHooks | undefined, args: string[], timeoutMs?: number): Promise<RunOutcome> {
   const argv = pnpmArgv(args)
+  const health = await ensureHealthy(`pnpm ${args[0]}`)
+  const proxy = health.mode === 'direct-fallback' ? null : health.configuredProxy
+  logSystem(ctx, hooks, `网络路由：${proxy ? '代理' : health.mode === 'direct-fallback' ? '回退直连' : '直连'}`)
   const installRoot = (() => {
     try {
       return env.getInstallRoot()
@@ -236,7 +240,7 @@ async function runPnpmOp(ctx: Ctx, hooks: OpHooks | undefined, args: string[], t
 
   if (dshpm.officialAvailable(installRoot)) {
     try {
-      return await runViaOfficial(ctx, hooks, argv, installRoot, timeoutMs)
+      return await runViaOfficial(ctx, hooks, argv, installRoot, proxy, timeoutMs)
     } catch (error) {
       if (!(error instanceof dshpm.OfficialUnavailableError)) throw error
       logSystem(ctx, hooks, `官方通道不可用（${error.message}），改用自带 pnpm`)
@@ -246,6 +250,7 @@ async function runPnpmOp(ctx: Ctx, hooks: OpHooks | undefined, args: string[], t
   const handle = pnpm.runPnpm(argv, {
     cwd: ctx.profileDir,
     opId: ctx.opId,
+    env: env.buildChildEnv({ PROFILE_DIR: ctx.profileDir }, proxy),
     ...(timeoutMs ? { timeoutMs } : {}),
     onSpawn: (cmdline) => logSystem(ctx, hooks, `$ ${cmdline}`),
     onLine: (line, channel) => logStd(ctx, hooks, line, channel)
@@ -354,6 +359,7 @@ async function runViaOfficial(
   hooks: OpHooks | undefined,
   argv: string[],
   installRoot: string | null,
+  proxy: string | null,
   timeoutMs?: number
 ): Promise<RunOutcome> {
   const nodePath = env.getNodePath()
@@ -382,7 +388,7 @@ async function runViaOfficial(
         nodePath,
         pnpmPath,
         opId: ctx.opId,
-        env: childEnvFor(settingsSnapshot),
+        env: childEnvFor(settingsSnapshot, proxy),
         onOutput: push,
         ...(timeoutMs ? { timeoutMs } : {}),
         ...(settingsSnapshot?.registry ? { registry: settingsSnapshot.registry } : {})
@@ -440,25 +446,15 @@ async function runViaOfficial(
  * 我们的 env —— 所以 PATH 这类必须由我们显式给，否则 git 依赖和生命周期脚本
  * 找不到可执行文件。
  */
-function childEnvFor(snapshot: ReturnType<typeof settings.get> | null): Record<string, string> {
+function childEnvFor(snapshot: ReturnType<typeof settings.get> | null, proxy: string | null): Record<string, string> {
   const out: Record<string, string> = {}
   try {
-    const child = env.buildChildEnv()
+    const child = env.buildChildEnv(undefined, proxy)
     for (const [key, value] of Object.entries(child)) {
       if (typeof value === 'string') out[key] = value
     }
   } catch {
     /* 探测失败就只给代理 */
-  }
-  const proxy = snapshot?.proxy
-  if (typeof proxy === 'string' && proxy.trim() !== '') {
-    const url = proxy.trim()
-    out.HTTP_PROXY = url
-    out.HTTPS_PROXY = url
-    out.http_proxy = url
-    out.https_proxy = url
-    out.NO_PROXY = 'localhost,127.0.0.1,::1'
-    out.no_proxy = 'localhost,127.0.0.1,::1'
   }
   if (snapshot?.registry) out.npm_config_registry = snapshot.registry
   out.CI = '1'
@@ -1036,8 +1032,8 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
       if (!check.ok) {
         logSystem(ctx, hooks, `运行环境预检未通过（缺 ${check.missing ?? '未知'}），先自动补探一次…`)
         try {
-          const { root } = await env.enrichInstallRoot()
           env.invalidate()
+          const { root } = await env.enrichInstallRoot()
           if (root) logSystem(ctx, hooks, `补探命中安装根：${root}`)
         } catch (err) {
           logSystem(ctx, hooks, `补探异常：${err instanceof Error ? err.message : String(err)}`)

@@ -11,97 +11,21 @@
  * 失败一律降级成「让用户手动重启」，不抛异常。
  */
 
-import { existsSync, readdirSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 
 import * as env from './env'
+import { exePath } from './dshproc'
 
 export interface RestartResult {
   ok: boolean
   message: string
 }
 
-/**
- * 安装根下的桌面端可执行文件名。
- *
- * 真实文件名**带空格**（`DeepSeek Harness.exe`，实测于 D:\Dowloads\DeepSeekHarness）。
- * 历史上这里只写了无空格的那一种，于是「先试精确名」这一步从来命中不了，一直靠下面的
- * 目录扫描兜底 —— 能跑，但等于把唯一的定位手段压在「目录里只有一个非 unins 的 exe」上。
- * 两种都留着：扫描只作为最后保险，不是主路径。
- */
-const EXE_CANDIDATES = ['DeepSeek Harness.exe', 'DeepSeekHarness.exe'] as const
 const RELAUNCH_DELAY_MS = 1500
-
-/**
- * 明显不是主程序的：卸载器 / 辅助工具。
- *
- * 为什么单独写一条：真实卸载器叫 `Uninstall DeepSeek Harness.exe`（实测于
- * D:\Dowloads\DeepSeekHarness），旧代码只排除了 `unins` 前缀，
- * 一旦目录扫描兜底先撞上它，就会把卸载器当成主程序去 taskkill / 拉起 —— 后果是把用户装的东西卸掉。
- * 所以这里按 dshproc.ts 的口径把 uninstall / 卸载 / setup / installer 一并排掉。
- */
-function isUninstallerLike(name: string): boolean {
-  const lower = name.toLowerCase()
-  return (
-    lower.startsWith('unins') ||
-    lower.includes('uninstall') ||
-    lower.includes('卸载') ||
-    lower.includes('setup') ||
-    lower.includes('installer')
-  )
-}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-/** 从安装根里找出桌面端可执行文件 */
-function findExe(): string | null {
-  let root: string | null = null
-  try {
-    root = env.getInstallRoot()
-  } catch {
-    root = null
-  }
-  if (!root) return null
-
-  for (const candidate of EXE_CANDIDATES) {
-    try {
-      const direct = path.join(root, candidate)
-      if (existsSync(direct) && isFile(direct)) return direct
-    } catch {
-      /* 继续试下一个候选名 */
-    }
-  }
-
-  try {
-    const entries = readdirSync(root)
-    const exes: string[] = []
-    for (const name of entries) {
-      const lower = name.toLowerCase()
-      if (!lower.endsWith('.exe')) continue
-      if (isUninstallerLike(name)) continue /* 卸载器不算 */
-      const full = path.join(root, name)
-      if (isFile(full)) exes.push(name)
-    }
-    if (exes.length === 0) return null
-    /* 名字里带 harness / deepseek / dsh 的最像主程序；都没有就按名字短的挑（主程序通常最短） */
-    const preferred = exes.filter((n) => /harness|deepseek|dsh/i.test(n))
-    const pool = preferred.length > 0 ? preferred : exes.slice().sort((a, b) => a.length - b.length)
-    return path.join(root, pool[0] as string)
-  } catch {
-    /* 目录读不到 */
-  }
-  return null
-}
-
-function isFile(p: string): boolean {
-  try {
-    return statSync(p).isFile()
-  } catch {
-    return false
-  }
 }
 
 function killByName(exeName: string): Promise<void> {
@@ -152,7 +76,8 @@ function relaunch(exe: string): boolean {
  * - 杀掉失败不影响拉起（可能本来就没在跑）。
  */
 export async function restartDsh(): Promise<RestartResult> {
-  const exe = findExe()
+  if (!env.getInstallRoot()) await env.enrichInstallRoot()
+  const exe = exePath()
   if (!exe) {
     return { ok: false, message: '没找到 DSH 桌面端可执行文件，请手动重启 DSH' }
   }
@@ -171,7 +96,7 @@ export async function restartDsh(): Promise<RestartResult> {
 /** 只查不改：桌面端 exe 在哪（UI 的「打开安装目录」用得上） */
 export function locateExe(): string | null {
   try {
-    return findExe()
+    return exePath()
   } catch {
     return null
   }

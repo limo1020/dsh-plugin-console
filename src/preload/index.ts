@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { CH, EV } from '../shared/ipc'
 import type { DshConsoleApi, ToastPayload } from '../shared/ipc'
 import type {
+  ActivityEntry,
   AppSettings,
   DiscoveryStep,
   DshActionResult,
@@ -11,6 +12,7 @@ import type {
   FontsWriteResult,
   ManifestExportResult,
   ManifestPreview,
+  NetHealth,
   PluginIconResult,
   MarketList,
   GalleryResult,
@@ -33,9 +35,6 @@ import type {
   ThemeFileResult,
   ThemeSpec,
   UpdateCheckProgress,
-  WallpaperAutoFit,
-  WallpaperEntry,
-  WallpaperImportResult,
   WindowState
 } from '../shared/types'
 
@@ -48,6 +47,10 @@ function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
 }
 
 const api: DshConsoleApi = {
+  activityList: () => ipcRenderer.invoke(CH.activityList) as Promise<ActivityEntry[]>,
+  activityOpenFolder: () => ipcRenderer.invoke(CH.activityOpenFolder) as Promise<void>,
+  activityCopy: (text) => ipcRenderer.invoke(CH.activityCopy, text) as Promise<void>,
+  onActivity: (cb) => subscribe<ActivityEntry[]>(EV.activity, cb),
   runtimeInfo: () => ipcRenderer.invoke(CH.runtimeInfo) as Promise<RuntimeInfo>,
   profiles: () => ipcRenderer.invoke(CH.profiles) as Promise<ProfileSummary[]>,
   plugins: (profile, opts) => ipcRenderer.invoke(CH.plugins, profile, opts) as Promise<PluginRecord[]>,
@@ -87,6 +90,15 @@ const api: DshConsoleApi = {
     ipcRenderer.invoke(CH.pluginIcon, profile, name) as Promise<PluginIconResult>,
   proxyTest: (input) => ipcRenderer.invoke(CH.proxyTest, input) as Promise<ProxyTestResult>,
 
+  /* ── 网络健康：代理探活与自动回退 ───────────────────── */
+
+  netHealthGet: () => ipcRenderer.invoke(CH.netHealthGet) as Promise<NetHealth>,
+  netHealthProbe: (force) =>
+    ipcRenderer.invoke(CH.netHealthProbe, force) as Promise<NetHealth>,
+  netHealthSetAutoFallback: (on) =>
+    ipcRenderer.invoke(CH.netHealthSetAutoFallback, on) as Promise<NetHealth>,
+  onNetHealthChanged: (cb) => subscribe<NetHealth>(EV.netHealthChanged, cb),
+
   dshStatus: () => ipcRenderer.invoke(CH.dshStatus) as Promise<DshStatus>,
   dshStart: () => ipcRenderer.invoke(CH.dshStart) as Promise<DshActionResult>,
   dshStop: () => ipcRenderer.invoke(CH.dshStop) as Promise<DshActionResult>,
@@ -99,19 +111,6 @@ const api: DshConsoleApi = {
   marketList: (opts) => ipcRenderer.invoke(CH.marketList, opts) as Promise<MarketList>,
   pluginGallery: (profile, name) =>
     ipcRenderer.invoke(CH.pluginGallery, profile, name) as Promise<GalleryResult>,
-
-  /* ── 外观：壁纸 ─────────────────────────────────────── */
-
-  wallpaperImport: () => ipcRenderer.invoke(CH.wallpaperImport) as Promise<WallpaperImportResult>,
-  wallpaperFromPath: (filePath) =>
-    ipcRenderer.invoke(CH.wallpaperFromPath, filePath) as Promise<WallpaperImportResult>,
-  wallpaperList: () => ipcRenderer.invoke(CH.wallpaperList) as Promise<WallpaperEntry[]>,
-  wallpaperSet: (id) => ipcRenderer.invoke(CH.wallpaperSet, id) as Promise<AppSettings>,
-  wallpaperRemove: (id) => ipcRenderer.invoke(CH.wallpaperRemove, id) as Promise<boolean>,
-  wallpaperPin: (id, pinned) =>
-    ipcRenderer.invoke(CH.wallpaperPin, id, pinned) as Promise<boolean>,
-  wallpaperAutoFit: (id, apply) =>
-    ipcRenderer.invoke(CH.wallpaperAutoFit, id, apply) as Promise<WallpaperAutoFit>,
 
   /* ── 外观：主题 ─────────────────────────────────────── */
 

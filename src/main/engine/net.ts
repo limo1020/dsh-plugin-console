@@ -1,18 +1,19 @@
 /**
  * net.ts —— 网络层：npm registry + GitHub API。
  *
- * 一律走 Electron 的 `net.fetch`，这样自动继承系统代理 / 用户在设置里填的代理。
- * `net.fetch` 在 app 未 ready 等场景会直接抛，所以带一条 `node:https` 直连兜底（不代理）。
- * 本模块对外**永不抛异常**，所有失败都折成 { ok:false, status, data:null, error }。
+ * 用独立的 Electron session 发送代理及直连请求，避免并发切换全局代理。
  */
 
 import { net, session } from 'electron'
-import * as https from 'node:https'
+import { createHash } from 'node:crypto'
+import { Readable } from 'node:stream'
 import { URL } from 'node:url'
 
 import { DEFAULT_SETTINGS } from '../../shared/ipc'
 import type { AppSettings, RegistryPackument, SearchHit } from '../../shared/types'
 import { get as getSettings } from './settings'
+import { safeLogText } from '../activity'
+import { RouteFailure, withNetworkRoute } from './nethealth'
 
 /* ------------------------------------------------------------------ *
  * 常量 / 缓存
@@ -76,44 +77,99 @@ function registryBase(): string {
   return clean.replace(/\/+$/, '')
 }
 
-/** 已应用到 session 上的代理值；undefined = 从没设过（= 直连） */
-let appliedProxy: string | undefined
-/** 正在进行的应用动作；并发请求共用它，别互相覆盖 */
-let applyPromise: Promise<void> | null = null
+const routeSessions = new Map<string | null, Promise<Electron.Session>>()
 
-/**
- * 把设置里的代理同步到 session 上。
- *
- * 为什么返回 Promise：`setProxy` 是异步的，而原来的写法是 `void …setProxy(…)` 之后立刻
- * `net.fetch`。启动后的第一批请求会抢在代理生效之前发出去 —— 用户以为全都走了代理，
- * 实际上头几个包是裸连的。改成可以 await，调用方等它落定再发请求。
- *
- * 失败时不再静默（原来是 `.catch(() => undefined)`）：代理没设上却让请求悄悄走直连，
- * 是这类工具最不该有的一种「安静」。
- */
-function applyProxy(): Promise<void> {
-  const want = (settings().proxy ?? '').trim()
-  if (applyPromise) return applyPromise
-  const alreadyOk = want ? appliedProxy === want : appliedProxy === undefined
-  if (alreadyOk) return Promise.resolve()
-
-  applyPromise = (async (): Promise<void> => {
-    try {
-      if (want) {
-        await session.defaultSession.setProxy({ proxyRules: want })
-        appliedProxy = want
-      } else {
-        // 之前设过代理、现在被清空了 → 恢复直连（否则 session 会一直挂在旧代理上）
-        await session.defaultSession.setProxy({ mode: 'direct' })
-        appliedProxy = undefined
-      }
-    } catch (err) {
-      console.warn(`[net] 应用代理失败（${want || '直连'}）：${shortMsg(err)}`)
-    } finally {
-      applyPromise = null
+function sessionFor(proxy: string | null): Promise<Electron.Session> {
+  const cached = routeSessions.get(proxy)
+  if (cached) return cached
+  const ready = (async () => {
+    if (!proxy) {
+      const direct = session.fromPartition('dsh-network-direct', { cache: false })
+      await direct.setProxy({ mode: 'direct' })
+      return direct
     }
+    const address = new URL(proxy)
+    const key = createHash('sha256').update(proxy).digest('hex').slice(0, 24)
+    const routed = session.fromPartition(`dsh-network-${key}`, { cache: false })
+    const scheme = /^socks(?:5h)?:$/.test(address.protocol) ? 'socks5:' : address.protocol
+    const port = address.port || (scheme.startsWith('socks') ? '1080' : '')
+    await routed.setProxy({ mode: 'fixed_servers', proxyRules: `${scheme}//${address.hostname}${port ? `:${port}` : ''}` })
+    return routed
   })()
-  return applyPromise
+  routeSessions.set(proxy, ready)
+  void ready.catch(() => routeSessions.delete(proxy))
+  return ready
+}
+
+function fetchAuthenticated(
+  url: string,
+  client: Electron.Session,
+  proxy: URL,
+  init: RequestInit,
+  signal: AbortSignal
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const request = net.request({ url, session: client, method: 'GET', redirect: 'follow' })
+    new Headers(init.headers).forEach((value, key) => request.setHeader(key, value))
+    const abort = () => {
+      request.abort()
+      reject(new Error('已超过请求时限'))
+    }
+    signal.addEventListener('abort', abort, { once: true })
+    request.once('close', () => signal.removeEventListener('abort', abort))
+    let authenticated = false
+    request.on('login', (auth, reply) => {
+      if (authenticated || !auth.isProxy || auth.host !== proxy.hostname.replace(/^\[|\]$/g, '')) {
+        reply()
+        return
+      }
+      authenticated = true
+      reply(decodeURIComponent(proxy.username), decodeURIComponent(proxy.password))
+    })
+    request.once('error', reject)
+    request.once('response', (incoming) => {
+      const headers = new Headers()
+      for (const [key, values] of Object.entries(incoming.headers)) {
+        for (const value of Array.isArray(values) ? values : [values]) headers.append(key, value)
+      }
+      // Electron IncomingMessage implements Readable at runtime.
+      const body = incoming as unknown as Readable
+      const noBody = [204, 205, 304].includes(incoming.statusCode)
+      if (noBody) body.resume()
+      resolve(new Response(noBody ? null : Readable.toWeb(body) as ReadableStream<Uint8Array>, {
+        status: incoming.statusCode,
+        headers
+      }))
+    })
+    request.end()
+  })
+}
+
+export async function fetchWithRoute<T>(
+  url: string,
+  init: RequestInit,
+  read: (response: Response) => Promise<T>,
+  timeoutMs = DEFAULT_TIMEOUT
+): Promise<T> {
+  const target = new URL(url)
+  const label = `GET ${target.host}${target.pathname}`
+  const result = await withNetworkRoute(label, async (proxy) => {
+    try {
+      const client = await sessionFor(proxy)
+      const signal = AbortSignal.timeout(timeoutMs)
+      const address = proxy ? new URL(proxy) : null
+      const res = address && (address.username || address.password)
+        ? await fetchAuthenticated(url, client, address, init, signal)
+        : await client.fetch(url, { ...init, signal })
+      if (proxy && res.status === 407) throw new Error('HTTP 407 代理认证失败')
+      const value = await read(res)
+      if (!res.bodyUsed) void res.body?.cancel().catch(() => {})
+      return { value, status: res.status }
+    } catch (error) {
+      throw new RouteFailure(shortMsg(error))
+    }
+  }, (response) => `HTTP ${response.status}`)
+  return result.value
 }
 
 /* ------------------------------------------------------------------ *
@@ -125,7 +181,7 @@ function shortMsg(e: unknown): string {
   if (e instanceof Error) s = e.name === 'TimeoutError' || e.name === 'AbortError' ? `超时（${e.message || e.name}）` : e.message
   else s = String(e)
   s = s.replace(/\s+/g, ' ').trim()
-  return s.length > 180 ? `${s.slice(0, 180)}…` : s
+  return safeLogText(s)
 }
 
 function bodySnippet(text: string): string {
@@ -157,63 +213,7 @@ function parseJsonText<T>(text: string, status: number): JsonResult<T> {
   }
 }
 
-/** node:https 直连兜底（不走代理） */
-function httpsJson<T>(url: string, headers: Record<string, string>, timeoutMs: number): Promise<JsonResult<T>> {
-  return new Promise<JsonResult<T>>((resolve) => {
-    let settled = false
-    const done = (v: JsonResult<T>): void => {
-      if (!settled) {
-        settled = true
-        resolve(v)
-      }
-    }
-    try {
-      const u = new URL(url)
-      if (u.protocol !== 'https:') {
-        done({ ok: false, status: 0, data: null, error: `直连兜底只支持 https（当前 ${u.protocol}）` })
-        return
-      }
-      const req = https.request(
-        {
-          protocol: u.protocol,
-          hostname: u.hostname,
-          port: u.port || 443,
-          path: `${u.pathname}${u.search}`,
-          method: 'GET',
-          headers: { ...headers, Host: u.host },
-          timeout: timeoutMs
-        },
-        (res) => {
-          const chunks: Buffer[] = []
-          res.on('data', (c: Buffer | string) => chunks.push(typeof c === 'string' ? Buffer.from(c) : c))
-          res.on('end', () => {
-            const status = res.statusCode ?? 0
-            const text = Buffer.concat(chunks).toString('utf8')
-            if (status < 200 || status >= 300) {
-              const snip = bodySnippet(text)
-              done({ ok: false, status, data: null, error: `HTTP ${status}${snip ? `：${snip}` : ''}` })
-              return
-            }
-            done(parseJsonText<T>(text, status))
-          })
-          res.on('error', (e: unknown) => done({ ok: false, status: 0, data: null, error: `读取响应失败：${shortMsg(e)}` }))
-        }
-      )
-      req.on('timeout', () => {
-        req.destroy(new Error(`请求超时（${timeoutMs}ms）`))
-      })
-      req.on('error', (e: unknown) => done({ ok: false, status: 0, data: null, error: `直连请求失败：${shortMsg(e)}` }))
-      req.end()
-    } catch (e) {
-      done({ ok: false, status: 0, data: null, error: `URL 解析失败：${shortMsg(e)}` })
-    }
-  })
-}
-
-/**
- * GET 一个 JSON。永远 resolve，绝不抛。
- * net.fetch 抛异常时降级 node:https 直连（不代理），再失败才认输。
- */
+/** Fetch JSON with the selected network route. */
 export async function httpJson<T = any>(
   url: string,
   opts?: HttpOptions
@@ -224,57 +224,17 @@ export async function httpJson<T = any>(
   const timeoutMs = typeof opts?.timeoutMs === 'number' && opts.timeoutMs > 0 ? opts.timeoutMs : DEFAULT_TIMEOUT
   const headers = requestHeaders(opts)
 
-  // 等代理真正落到 session 上再发请求：setProxy 是异步的，不等就会让启动后
-  // 第一批请求抢在代理生效之前裸奔出去（用户以为全走代理，其实头几个包没走）。
-  await applyProxy()
-
   try {
-    const res = await net.fetch(url, {
-      method: 'GET',
-      headers,
-      redirect: 'follow',
-      signal: AbortSignal.timeout(timeoutMs)
-    })
-    const status = res.status
-    const text = await res.text()
-    if (status < 200 || status >= 300) {
-      const snip = bodySnippet(text)
-      return { ok: false, status, data: null, error: `HTTP ${status}${snip ? `：${snip}` : ''}` }
-    }
-    return parseJsonText<T>(text, status)
-  } catch (e) {
-    const primary = shortMsg(e)
-    const using = (settings().proxy ?? '').trim()
-
-    /**
-     * 用户配了代理时**不做直连兜底**。
-     *
-     * 兜底看起来是「多一条活路」，实际是这个工具最坏的一种设计：代理挂了，请求悄悄从
-     * 本机 IP 出去，数据还拿回来了，界面上一片正常 —— 用户永远不会知道自己的出口已经
-     * 裸奔，也永远发现不了代理配置坏了。而这个工具的用户之所以配代理，本来就是因为他们
-     * 直连不到 GitHub / npm。
-     *
-     * 所以这里宁可失败得明确：把代理写进错误文案，让人去查代理。
-     */
-    if (using) {
-      return {
-        ok: false,
-        status: 0,
-        data: null,
-        error: `请求失败：${primary}。当前配了代理 ${using}，不会退回直连 —— 先确认代理在运行。`
+    return await fetchWithRoute(url, { headers }, async (res) => {
+      const text = await res.text()
+      if (!res.ok) {
+        const snip = bodySnippet(text)
+        return { ok: false, status: res.status, data: null, error: `HTTP ${res.status}${snip ? `：${snip}` : ''}` }
       }
-    }
-
-    // 没配代理时，net.fetch 本身就是直连，这里只是换 node:https 再试一次（它不受
-    // Chromium 那套网络栈的限制，对个别奇怪证书 / 重定向更宽容）。
-    const fallback = await httpsJson<T>(url, headers, timeoutMs)
-    if (fallback.ok) return fallback
-    return {
-      ok: false,
-      status: fallback.status,
-      data: null,
-      error: `请求失败：${primary}；直连兜底也失败：${fallback.error ?? '未知原因'}`
-    }
+      return parseJsonText<T>(text, res.status)
+    }, timeoutMs)
+  } catch (e) {
+    return { ok: false, status: 0, data: null, error: `请求失败：${shortMsg(e)}` }
   }
 }
 

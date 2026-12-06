@@ -37,7 +37,7 @@ const FORCE_WAIT_MS = 1500
 /** 子进程输出上限，防止 tasklist 输出撑爆内存 */
 const MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 /** exe 探测结果缓存：同一个 installRoot 只扫一次目录 */
-const exeCache = new Map<string, string | null>()
+const exeCache = new Map<string, string>()
 
 /* ------------------------------------------------------------------ *
  * 小工具
@@ -72,7 +72,7 @@ function isUninstallerLike(name: string): boolean {
 /**
  * 在 installRoot 根目录里挑主可执行文件。
  * 规则：只看根目录（不递归进 resources\，那里是 electron.exe 之类），
- * 排除卸载器，优先名字里带 Harness / DeepSeek / DSH 的，最后退到体积最大的那个。
+ * 先比对已知名称，再查同一安装目录内名字带 Harness / DeepSeek / DSH 的程序。
  */
 function pickExeFile(files: string[]): string | null {
   const exes = files.filter(
@@ -80,11 +80,11 @@ function pickExeFile(files: string[]): string | null {
   )
   if (exes.length === 0) return null
 
-  const preferred = exes.filter((f) => /harness|deepseek|dsh/i.test(f))
-  const pool = preferred.length > 0 ? preferred : exes
-  // 名字短的更可能是主程序，多候选时优先短名
-  pool.sort((a, b) => a.length - b.length)
-  return pool[0] ?? null
+  for (const name of env.DSH_EXE_NAMES) {
+    const exact = exes.find((file) => file.toLowerCase() === name.toLowerCase())
+    if (exact) return exact
+  }
+  return exes.filter((file) => /harness|deepseek|dsh/i.test(file)).sort((a, b) => a.length - b.length)[0] ?? null
 }
 
 /** 拿 exe 绝对路径；找不到返回 null。永不抛。 */
@@ -99,8 +99,7 @@ function locateExePath(): string | null {
 
   const cached = exeCache.get(installRoot)
   if (cached !== undefined) {
-    // 找到过且文件还在 → 直接复用；没找到过 → 也复用（别每次 status 都扫目录）
-    if (cached === null || existsSync(cached)) return cached
+    if (existsSync(cached)) return cached
     // 文件被删了，丢缓存重扫
     exeCache.delete(installRoot)
   }
@@ -126,7 +125,7 @@ function locateExePath(): string | null {
   }
 
   const full = picked ? join(installRoot, picked) : null
-  exeCache.set(installRoot, full)
+  if (full) exeCache.set(installRoot, full)
   return full
 }
 
@@ -383,8 +382,6 @@ export async function start(): Promise<DshActionResult> {
   if (!safeInstallRoot()) {
     try {
       await env.enrichInstallRoot()
-      env.invalidate()
-      exeCache.clear()
     } catch {
       /* 探测失败不改变行为：下面照样报「找不到」并给出设置入口 */
     }
@@ -545,7 +542,7 @@ export function watch(cb: (s: DshStatus) => void, intervalMs = 4000): () => void
       /* status 自己不该抛；真抛了也保持 interval 存活，等下一轮 */
       return
     }
-    const key = st.pids.join(',')
+    const key = `${st.pids.join(',')}|${st.exePath ?? ''}|${st.installRoot ?? ''}`
     if (lastRunning === st.running && lastPidsKey === key) return
     lastRunning = st.running
     lastPidsKey = key

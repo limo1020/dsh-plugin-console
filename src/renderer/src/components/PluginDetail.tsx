@@ -6,20 +6,15 @@
  */
 
 import { useState, type ReactNode } from 'react'
+import { ArrowDownToLine, ArrowRight, ChevronDown, FolderOpen, Trash2, X } from 'lucide-react'
 import type { PluginRecord, VersionOption } from '../../../shared/types'
 import { describeSource, describeUpdateKind, formatBytes, formatDateTime, formatRelativeTime, orDash } from '../lib/format'
 import { descFromCatalog, pluginDesc } from '../lib/desc'
 import { hasUpdateError, useConsole } from '../lib/store'
 import { PluginIcon } from './PluginIcon'
 import { PluginGallery } from './PluginGallery'
+import { pluginStatus } from './PluginRow'
 import VersionPicker from './VersionPicker'
-
-/*
- * 面板**内部**排版（躲圆角的内边距 / 谁滚谁不滚 / 衬底上的文字对比度）放在组件自己的
- * 样式表里，跟 TitleBar→titlebar.css、VersionPicker→version-picker.css 一个惯例。
- * 面板外壳（悬浮衬底、圆角、1px 边、overflow:hidden）在 glass.css 的
- * `.app__body > .detail` 里，那一条不属于本组件。
- */
 import '../styles/detail.css'
 
 function Row({ k, children }: { k: string; children: ReactNode }) {
@@ -56,6 +51,7 @@ export function PluginDetail() {
   if (!rec) return null
 
   const source = describeSource(rec.sourceKind)
+  const status = pluginStatus(rec)
   const busy = state.op !== null
   const updatable = rec.updateAvailable && rec.installed
 
@@ -72,119 +68,63 @@ export function PluginDetail() {
   return (
     <aside className="detail" aria-label="插件详情">
       <div className="detail__head">
-        <PluginIcon profile={rec.profile} name={rec.name} size={56} radius={10} />
+        <PluginIcon profile={rec.profile} name={rec.name} size={44} radius={7} />
         <div className="detail__title">
-          <span className="detail__name mono truncate" title={rec.name}>
-            {rec.name}
-          </span>
-          <span className={`badge badge--${source.tone}`}>{source.label}</span>
-          {rec.builtin ? <span className="badge badge--muted">官方内置</span> : null}
-          {rec.disabled ? <span className="badge badge--muted">已停用</span> : null}
-          {!rec.installed ? <span className="badge badge--warn">未安装</span> : null}
+          <h2 className="detail__name" title={rec.name}>{rec.name}</h2>
+          <div className="detail__meta">
+            <span>{rec.builtin ? '官方内置' : source.label}</span>
+            <span className={`row-status row-status--${status.tone}`}>{status.label}</span>
+          </div>
         </div>
-        <button
-          type="button"
-          className="icon-btn detail__close"
-          onClick={() => actions.select(null)}
-          aria-label="关闭详情"
-          title="关闭详情 (Esc)"
-        >
-          ✕
-        </button>
+        <button type="button" className="icon-btn detail__close" onClick={() => actions.select(null)}
+          aria-label="关闭详情" title="关闭详情 (Esc)"><X size={16} /></button>
       </div>
 
-      {/*
-        正文是面板里**唯一**的滚动容器：头部、换版本面板、底部操作栏三块都是不滚的
-        固定块（flex 0 0 auto），正文 flex:1 1 auto + min-height:0 吃掉剩下的高度。
-        面板外壳是 overflow:hidden 的定高块（glass.css 那条），多一层滚动就会互相打架。
-      */}
       <div className="detail__body">
-        {/*
-          简介放在正文第一块，而不是「滚动区外面、操作栏上面」那块通栏：
-          README 摘出来的简介能到十几行，放在滚动区外会把正文的可用高度挤成 0，
-          而 .detail 是 overflow:hidden —— 挤掉就再也滚不到了。
-        */}
-        {pluginDesc(rec) ? <p className="detail__desc">{pluginDesc(rec)}</p> : null}
-
-        {/*
-          中文简介是插件市场目录补的时候，把原始英文也留一行：
-          目录里的中文有时是 README 首段（尤其是「前置要求：…」这类），不是完整概述，
-          用户想核对作者原话时这里能对上；能读懂英文的用户也不至于被我们替掉。
-        */}
-        {descFromCatalog(rec) && rec.description ? (
-          <p className="detail__desc-src">
-            <span className="detail__desc-src-tag">原文（英文）</span>
-            {rec.description}
-          </p>
-        ) : null}
-
         <div className="detail__section">
-          <div className="section-title">版本</div>
-          <Row k="当前版本">
-            <span className="mono">{orDash(rec.version)}</span>
-            {rec.specVersion && rec.specVersion !== rec.version ? (
-              <span className="detail__aside mono">spec: {rec.specVersion}</span>
-            ) : null}
-          </Row>
-          <Row k="最新版本">
-            <span className={`mono${updatable ? ' detail__upd' : ''}`}>{orDash(rec.latestVersion)}</span>
-            {updatable ? (
-              <span className="badge badge--accent detail__aside">
-                可更新 · {describeUpdateKind(rec.updateKind)}
-              </span>
-            ) : null}
-            {hasUpdateError(rec) ? (
-              <span className="detail__aside detail__err" title={rec.updateError ?? undefined}>
-                {rec.updateError}
-              </span>
-            ) : null}
-          </Row>
+          <h3>版本</h3>
+          <div className="detail__version mono">
+            <span title="当前版本">{orDash(rec.version)}</span>
+            {rec.latestVersion && rec.latestVersion !== rec.version ? <>
+              <ArrowRight size={15} aria-hidden="true" />
+              <span className={updatable ? 'detail__upd' : undefined} title="最新版本">{rec.latestVersion}</span>
+            </> : null}
+          </div>
           <Row k="检查时间">
             {rec.checkedAt ? (
               <span className="mono" title={formatDateTime(rec.checkedAt)}>
                 {formatRelativeTime(rec.checkedAt)}
               </span>
             ) : (
-              <span className="dim">还没检查过</span>
+              <span className="dim">尚未检查</span>
             )}
           </Row>
+          {rec.updateError ? <p className={hasUpdateError(rec) ? 'detail__err' : 'detail__check-note'}>{rec.updateError}</p> : null}
         </div>
 
-        <div className="detail__section">
-          <div className="section-title">来源</div>
-          <Row k="来源类型">
-            <span className={`badge badge--${source.tone}`}>{source.label}</span>
-            <span className="detail__aside mono dim">{rec.sourceKind}</span>
-          </Row>
+        {pluginDesc(rec) ? <div className="detail__section">
+          <h3>简介</h3>
+          <p className="detail__desc selectable">{pluginDesc(rec)}</p>
+          {descFromCatalog(rec) && rec.description ? <details className="detail__original">
+            <summary>查看原文</summary><p className="detail__desc selectable">{rec.description}</p>
+          </details> : null}
+        </div> : null}
+
+        <details className="detail__section" open>
+          <summary><h3>来源</h3><ChevronDown size={15} /></summary>
           <Row k="spec">
-            <span className="mono detail__spec selectable">{orDash(rec.spec)}</span>
+            <span className="mono selectable">{orDash(rec.spec || rec.specVersion)}</span>
           </Row>
-          {/*
-            * 本地来源（下载下来的 tarball / 源码目录）界面上一眼看不出它其实来自 GitHub ——
-            * 这一行把包里声明的远程出处摆出来。npm / git / tarball 来源不显示：
-            * 它们的 spec 本身就是远程坐标，再列一遍是噪音。
-            */}
           {rec.remoteGitUrl &&
           (rec.sourceKind === 'file' || rec.sourceKind === 'link' || rec.sourceKind === 'workspace') ? (
             <Row k="远程出处">
               <span className="mono detail__spec selectable">{rec.remoteGitUrl}</span>
-              <span className="detail__aside dim">
-                {rec.sourceKind === 'file' ? '检查更新时按这里的标签比版本' : '你现在装的是本地目录，不是这个远端'}
-              </span>
             </Row>
           ) : null}
-          <Row k="homepage">
-            <Link url={rec.homepage} />
-          </Row>
-          <Row k="repository">
-            <Link url={rec.repository} />
-          </Row>
-          <Row k="author">
-            <span className="truncate">{orDash(rec.author)}</span>
-          </Row>
-          <Row k="license">
-            <span className="mono">{orDash(rec.license)}</span>
-          </Row>
+          {rec.homepage ? <Row k="主页"><Link url={rec.homepage} /></Row> : null}
+          {rec.repository ? <Row k="仓库"><Link url={rec.repository} /></Row> : null}
+          {rec.author ? <Row k="作者"><span>{rec.author}</span></Row> : null}
+          {rec.license ? <Row k="许可证"><span className="mono">{rec.license}</span></Row> : null}
           {rec.keywords.length > 0 ? (
             <div className="detail__chips">
               {rec.keywords.map((kw) => (
@@ -194,15 +134,10 @@ export function PluginDetail() {
               ))}
             </div>
           ) : null}
-        </div>
+        </details>
 
-        <div className="detail__section">
-          <div className="section-title">图片</div>
-          <PluginGallery profile={rec.profile} name={rec.name} />
-        </div>
-
-        <div className="detail__section">
-          <div className="section-title">安装信息</div>
+        <details className="detail__section">
+          <summary><h3>安装信息</h3><ChevronDown size={15} /></summary>
           <Row k="依赖数">
             <span className="mono">{rec.depsCount}</span>
           </Row>
@@ -239,10 +174,10 @@ export function PluginDetail() {
               {orDash(rec.path)}
             </span>
           </Row>
-        </div>
+        </details>
 
-        <div className="detail__section">
-          <div className="section-title">运行状态</div>
+        <details className="detail__section" open={rec.disabledInPatch || undefined}>
+          <summary><h3>加载配置</h3><ChevronDown size={15} /></summary>
           <Row k="已安装">
             <span className={`badge ${rec.installed ? 'badge--ok' : 'badge--warn'}`}>
               {rec.installed ? '是' : '否'}
@@ -273,7 +208,11 @@ export function PluginDetail() {
               <span>在 cordis.patch.yml 里被外部停用。要恢复得改那个文件，这里的「启用」按钮改不到它。</span>
             </div>
           ) : null}
-        </div>
+        </details>
+        <details className="detail__section">
+          <summary><h3>图片</h3><ChevronDown size={15} /></summary>
+          <PluginGallery profile={rec.profile} name={rec.name} />
+        </details>
       </div>
 
       {/*
@@ -310,18 +249,37 @@ export function PluginDetail() {
         {updatable ? (
           <button
             type="button"
-            className="btn btn--sm btn--primary"
+            className="btn btn--sm btn--primary detail__action--stack"
             onClick={() => void actions.updateOne(rec)}
             disabled={busy}
             title={describeUpdateKind(rec.updateKind)}
           >
-            更新到 {orDash(rec.latestVersion)}
+            <ArrowDownToLine size={15} /> 更新到 {orDash(rec.latestVersion)}
+          </button>
+        ) : null}
+        {!rec.installed ? (
+          <button
+            type="button"
+            className="btn btn--sm btn--primary detail__action--stack"
+            onClick={() => void actions.reinstall(rec)}
+            disabled={busy}
+          >
+            重新安装
+          </button>
+        ) : rec.disabled && !updatable ? (
+          <button
+            type="button"
+            className="btn btn--sm btn--primary detail__action--stack"
+            onClick={() => void actions.toggleOne(rec)}
+            disabled={busy}
+          >
+            启用
           </button>
         ) : null}
         {canPickVersion ? (
           <button
             type="button"
-            className="btn btn--sm btn--ghost"
+            className={`btn btn--sm ${rec.installed && !updatable && !rec.disabled ? 'detail__action--stack' : 'btn--ghost'}`}
             onClick={() => setPickOpen((v) => !v)}
             disabled={busy}
             aria-expanded={pickOpen}
@@ -330,41 +288,30 @@ export function PluginDetail() {
             换版本
           </button>
         ) : null}
-        {!rec.installed ? (
-          <button
-            type="button"
-            className="btn btn--sm"
-            onClick={() => void actions.reinstall(rec)}
-            disabled={busy}
-          >
-            重新安装
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="btn btn--sm btn--ghost"
-            onClick={() => void actions.toggleOne(rec)}
-            disabled={busy}
-          >
+        {rec.installed && (!rec.disabled || updatable) ? (
+          <button type="button" className="btn btn--sm btn--ghost" onClick={() => void actions.toggleOne(rec)} disabled={busy}>
             {rec.disabled ? '启用' : '停用'}
           </button>
-        )}
+        ) : null}
         <button
           type="button"
-          className="btn btn--sm btn--ghost"
+          className="icon-btn"
           onClick={() => void actions.revealPath(rec.path)}
           disabled={!rec.path}
+          title="打开目录"
+          aria-label="打开目录"
         >
-          打开目录
+          <FolderOpen size={16} />
         </button>
         <button
           type="button"
-          className="btn btn--sm btn--ghost prow__danger"
+          className="icon-btn detail__remove"
           onClick={() => void actions.uninstall(rec)}
           disabled={busy || !rec.removable}
           title={rec.removable ? '两步确认后卸载' : '不可卸载（内置或被依赖）'}
+          aria-label="卸载"
         >
-          卸载
+          <Trash2 size={16} />
         </button>
       </div>
     </aside>

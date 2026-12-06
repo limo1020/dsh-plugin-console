@@ -117,8 +117,9 @@ export interface PluginRecord {
   latestVersion: string | null
   updateAvailable: boolean
   updateKind: UpdateKind
-  /** 更新检查失败原因（网络 / 包不存在 / 私有包） */
+  /** 更新检查无法比较版本时的原因 */
   updateError: string | null
+  updateCheckResult?: 'ok' | 'error' | 'skipped'
   /** 上次检查更新的时间戳 */
   checkedAt: number | null
 
@@ -324,6 +325,19 @@ export interface OpLogLine {
   text: string
 }
 
+export type ActivitySource = 'app' | 'environment' | 'network' | 'updates' | 'operations'
+export type ActivityLevel = 'info' | 'warn' | 'error'
+
+export interface ActivityEntry {
+  id: string
+  at: number
+  source: ActivitySource
+  level: ActivityLevel
+  message: string
+  detail?: string
+  runId?: string
+}
+
 export interface OpChange {
   name: string
   from: string | null
@@ -369,6 +383,13 @@ export interface AppSettings {
   registry: string
   /** 走代理，如 http://127.0.0.1:7890 */
   proxy: string | null
+  /**
+   * 代理探活失败时是否自动回退直连。默认 true。
+   *
+   * 语义是「显式降级」而不是「静默裸奔」：回退发生时会置 mode='direct-fallback'，
+   * 标题栏常驻「已回退直连」徽章，用户任何时候都看得见现在走的是哪条路。
+   */
+  autoFallback: boolean
   /** pnpm 额外参数（空格分隔） */
   extraPnpmArgs: string
   /** 更新检查并发 */
@@ -396,15 +417,6 @@ export interface AppSettings {
   reduceTransparency: boolean
   /** 增强对比度 */
   enhanceContrast: boolean
-
-  /* ── 壁纸 ─────────────────────────────────────────────── */
-
-  /** 当前壁纸；null = 不用壁纸（纯色底） */
-  wallpaper: WallpaperRef | null
-  wallpaperFit: WallpaperFit
-  wallpaperAdjust: WallpaperAdjust
-  /** 换壁纸时自动跑一次适配 */
-  wallpaperAuto: boolean
 
   /* ── 侧边栏 ───────────────────────────────────────────── */
 
@@ -477,6 +489,57 @@ export interface ProxyTestResult {
   totalMs: number | null
   status: number | null
   error: string | null
+}
+
+/* ───────────────────────── 网络健康（代理自愈） ─────────────────────────
+ *
+ * 这四个类型逐字镜像 `src/main/engine/nethealth.ts` 的导出。
+ * 为什么要重写一遍而不是 re-export：tsconfig.web.json 只 include
+ * renderer / shared / preload，`src/main` 一个字符都不在里面，
+ * 渲染层拿不到那边的类型 —— 只能在这里复制一份。
+ * 改任一侧时必须同步另一侧（字段名与可空性要一字不差）。
+ * ------------------------------------------------------------------ */
+
+/**
+ * 当前实际走哪条路。
+ * - proxy：代理探活通过，正在用代理
+ * - direct-fallback：代理探活失败且开了自动回退，已显式降级走直连
+ * - direct：设置里本来就没配代理（不是回退）
+ * - unknown：配了代理但还没探过 —— 此刻 effectiveProxy 一定是 null，
+ *   既不偷偷用代理也不偷偷直连；联网动作前必须先 await ensureHealthy()
+ */
+export type NetMode = 'proxy' | 'direct-fallback' | 'direct' | 'unknown'
+
+export interface NetHealthProbe {
+  /** 探活时刻（epoch ms） */
+  at: number
+  ok: boolean
+  /** 代理 hop 耗时；失败为 null */
+  latencyMs: number | null
+  /** 探活拿到的 HTTP 状态；404 也算通（只要 CONNECT 隧道建起来了） */
+  status: number | null
+  error: string | null
+}
+
+export interface NetHealth {
+  mode: NetMode
+  /** 此刻真正该用的代理地址；直连 / 回退 / 未知时为 null */
+  effectiveProxy: string | null
+  /** 设置里配的原始值（只 trim，不归一化、不改写） */
+  configuredProxy: string | null
+  lastProbe: NetHealthProbe | null
+  /** 掉进 direct-fallback 的时刻；不在回退态时为 null */
+  fellBackAt: number | null
+  autoFallback: boolean
+}
+
+export interface NetHealthDebug {
+  lastProbedFor: string | null
+  probing: boolean
+  watching: boolean
+  watchIntervalMs: number | null
+  lastEnsureReason: string | null
+  listeners: number
 }
 
 /* ───────────────────────── DSH 进程 ───────────────────────── */
@@ -690,118 +753,15 @@ export type MaterialKind =
 /** 动效等级。off = 只保留必要的即时状态变化 */
 export type MotionLevel = 'full' | 'reduced' | 'off'
 
-export type WallpaperKind = 'image' | 'animated'
-
-/** 壁纸填充方式 */
-export type WallpaperFit = 'cover' | 'contain' | 'fill' | 'tile' | 'center'
-
-/** 壁纸调参。数值都留了「1 / 0 是中性」的语义，便于自动适配回写 */
-export interface WallpaperAdjust {
-  /** 0.2 – 2，1 = 原样 */
-  brightness: number
-  /** 0 – 2，1 = 原样 */
-  saturation: number
-  /** 0.2 – 2，1 = 原样 */
-  contrast: number
-  /** px，0 = 不模糊 */
-  blur: number
-  /** 1 = 刚好铺满，>1 放大 */
-  scale: number
-  /** -1 – 1，相对可用空间的比例偏移 */
-  offsetX: number
-  offsetY: number
-  /** 0 – 1，深色模式下压暗壁纸的遮罩强度 */
-  maskDark: number
-  /** 0 – 1，浅色模式下压亮壁纸的遮罩强度 */
-  maskLight: number
-}
-
-/** 从壁纸图像里算出来的客观特征。自动适配的所有判断都基于它 */
-export interface WallpaperPalette {
-  /** 占比最高的显著色，hex */
-  dominant: string
-  secondary: string
-  lightest: string
-  darkest: string
-  /** 整图平均亮度 0 – 1（感知亮度，非算术平均） */
-  luma: number
-  /** 亮度分位数 */
-  p10: number
-  p50: number
-  p90: number
-  /** 饱和度均值 0 – 1 */
-  saturation: number
-  /** 高频能量 0 – 1：越大越「复杂」（人物 / 密集图案） */
-  detail: number
-  /** 根据 luma 推出的建议模式 */
-  suggestedMode: 'dark' | 'light'
-}
-
-/** 一张已导入的壁纸 */
-export interface WallpaperRef {
-  id: string
-  name: string
-  /** 原图在我们自己目录里的路径（永远不引用用户原位置，避免被移走） */
-  path: string
-  /** 缩略图路径；生成失败为 null（UI 要能没有缩略图） */
-  thumbPath: string | null
-  palette: WallpaperPalette | null
-  width: number | null
-  height: number | null
-  kind: WallpaperKind
-  addedAt: number
-}
-
-/** 最近使用 / 预设壁纸的列表项 */
-export interface WallpaperEntry {
-  id: string
-  name: string
-  /** 预设壁纸没有落盘原图，只有一段描述 */
-  path: string | null
-  thumbPath: string | null
-  /* 这三项是 WallpaperRef 里也有的字段，列表一起带出来 ——
-   * 设置面板要点选一张壁纸时得拼出一份完整的 Ref 塞进草稿，
-   * 少了它们就只能额外再多一次 IPC 往返。 */
-  palette: WallpaperPalette | null
-  width: number | null
-  height: number | null
-  kind: WallpaperKind
-  /** 是不是我们预置的（不是用户导入的） */
-  preset: boolean
-  pinned: boolean
-  addedAt: number
-}
-
-/** 「自动适配」算出来的一整套参数 */
-export interface WallpaperAutoFit {
-  mode: 'dark' | 'light'
-  sidebarOpacity: number
-  sidebarBlur: number
-  maskDark: number
-  maskLight: number
-  borderBrightness: number
-  /** 建议的品牌强调色（从壁纸取色，已做可读性校正） */
-  accent: string
-  /** 环境光色，用于面板边缘的极弱光晕 */
-  ambient: string
-  textTone: 'light' | 'dark'
-  /** 壁纸太复杂导致文字危险时置 true，UI 应该主动提示并提高不透明度 */
-  enhanceReadability: boolean
-  /** 给人看的判断依据（中文，逐条）。
-   *  这不是装饰 —— 自动适配是个黑箱，必须能解释它为什么这么调。 */
-  reasons: string[]
-}
-
-export interface WallpaperImportResult {
-  ok: boolean
-  ref: WallpaperRef | null
-  autoFit: WallpaperAutoFit | null
-  error: string | null
-}
-
 /**
- * 一套主题 = 一整套侧边栏环境，不是一组颜色。
+ * 一套主题 = 一整套外观参数，不是一组颜色。
  * 字段和 AppSettings 里的外观字段一一对应，应用主题就是把这些值写回 settings。
+ *
+ * 2026-12-05 改版（去壁纸）：删掉了 `wallpaperId`。
+ * `maskDark` / `maskLight` 留着 —— 它们原本是「壁纸之上那层遮罩的强度」，
+ * 现在没有壁纸可遮了，但 themes.ts 的 apply() / save() 仍按这两个键读写，
+ * 删掉要连带改 normalizeTheme / apply / save / exportTheme 四处。
+ * 保留它们只是为了让主题包（.dsh-theme.json）的形状向后兼容旧版本导入。
  */
 export interface ThemeSpec {
   id: string
@@ -810,8 +770,6 @@ export interface ThemeSpec {
   builtin: boolean
   /** 一句话说明这套主题适合什么场景 */
   description: string
-  /** null = 跟随当前壁纸，不锁定 */
-  wallpaperId: string | null
   mode: 'dark' | 'light'
   accent: string
   /** 辅助色：状态点、次强调 */
@@ -837,8 +795,6 @@ export interface ThemeExportFile {
   version: 1
   exportedAt: number
   theme: ThemeSpec
-  /** 壁纸图片本身不随主题包走（太大），只带走调参 */
-  wallpaperAdjust: WallpaperAdjust | null
 }
 
 export interface ThemeFileResult {

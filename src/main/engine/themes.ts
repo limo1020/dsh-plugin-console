@@ -1,20 +1,3 @@
-/**
- * engine/themes.ts —— 主题（= 一整套侧边栏环境，不是一组颜色）。
- *
- * 两个来源：
- * - **内置 5 套**：写死在代码里的常量数组，`builtin: true`，不许改名 / 删除。
- *   它们同时也是「界面参数探针」—— 用户不知道怎么调的时候，选一套内置的就能回到
- *   一个被认真调过的状态。
- * - **用户自定义**：存在 `settings.customThemes` 里（settings.json 的一部分）。
- *
- * 应用一套主题 = 把 ThemeSpec 的字段逐个写回 AppSettings。字段名是**一一对应**的，
- * 这是契约 v5 定下的规矩：加一个外观字段就要同时想清楚主题要不要覆盖它，
- * 否则用户会发现「换主题时有些东西没跟着变」。
- *
- * 导出成 `.dsh-theme.json` 时**不带壁纸图片本身**（可能几十兆），只带壁纸调参 ——
- * 主题包的意义是「换台机器也能得到同一套观感」，壁纸让用户自己配。
- */
-
 import { dialog } from 'electron'
 import type { BrowserWindow, OpenDialogOptions, SaveDialogOptions } from 'electron'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
@@ -34,113 +17,27 @@ function spec(part: Omit<ThemeSpec, 'builtin' | 'createdAt' | 'updatedAt'>): The
   return { ...part, builtin: true, createdAt: 0, updatedAt: 0 }
 }
 
-/**
- * 五套内置主题。
- * 每套都同时定死了深/浅模式、强调色、环境光、透明度、模糊、遮罩与边框亮度 ——
- * 只改一个强调色那叫换皮，不叫主题。
- */
-const BUILTIN: ThemeSpec[] = [
-  spec({
-    id: 'deep-sea-blue',
-    name: '深海蓝',
-    description: '深蓝黑底 + 蓝紫强调 + 青色状态点。适合开发和夜间长时间使用。',
-    wallpaperId: null,
-    mode: 'dark',
-    accent: '#6ea8ff',
-    accent2: '#59e2d0',
-    ambient: '#1c2a47',
-    sidebarOpacity: 0.6,
-    sidebarBlur: 30,
-    sidebarRadius: 16,
-    maskDark: 0.38,
-    maskLight: 0.22,
-    borderBrightness: 0.18,
-    shadowStrength: 0.58,
-    motionLevel: 'full',
-    sidebarWidth: 248,
-    sidebarExpanded: true
-  }),
-  spec({
-    id: 'aurora-purple',
-    name: '极光紫',
-    description: '紫与青的环境光，透明度偏高，面板更像一层玻璃。适合 AI 创作和视觉型工具。',
-    wallpaperId: null,
-    mode: 'dark',
-    accent: '#b48cff',
-    accent2: '#5ee0ff',
-    ambient: '#2e1f4d',
-    sidebarOpacity: 0.5,
-    sidebarBlur: 34,
-    sidebarRadius: 18,
-    maskDark: 0.3,
-    maskLight: 0.2,
-    borderBrightness: 0.2,
-    shadowStrength: 0.5,
-    motionLevel: 'full',
-    sidebarWidth: 248,
-    sidebarExpanded: true
-  }),
-  spec({
-    id: 'morning-mist',
-    name: '柔和晨雾',
-    description: '浅灰蓝底 + 白色亚克力面板 + 低饱和蓝按钮。适合白天办公和明亮壁纸。',
-    wallpaperId: null,
-    mode: 'light',
-    accent: '#4a72c8',
-    accent2: '#3f9e8c',
-    ambient: '#dce4f0',
-    sidebarOpacity: 0.72,
-    sidebarBlur: 26,
-    sidebarRadius: 16,
-    maskDark: 0.3,
-    maskLight: 0.3,
-    borderBrightness: 0.1,
-    shadowStrength: 0.34,
-    motionLevel: 'full',
-    sidebarWidth: 248,
-    sidebarExpanded: true
-  }),
-  spec({
-    id: 'crimson-night',
-    name: '深红夜幕',
-    description: '深色底 + 暗红与紫色高光。适合游戏、创作和沉浸式场景。',
-    wallpaperId: null,
-    mode: 'dark',
-    accent: '#ff6b7a',
-    accent2: '#c17bff',
-    ambient: '#3a1220',
-    sidebarOpacity: 0.62,
-    sidebarBlur: 30,
-    sidebarRadius: 14,
-    maskDark: 0.42,
-    maskLight: 0.24,
-    borderBrightness: 0.19,
-    shadowStrength: 0.6,
-    motionLevel: 'full',
-    sidebarWidth: 248,
-    sidebarExpanded: true
-  }),
-  spec({
-    id: 'mono-graphite',
-    name: '极简灰阶',
-    description: '几乎不引入环境光，透明度和模糊都压到最低。适合专注工作和信息密集型场景。',
-    wallpaperId: null,
-    mode: 'dark',
-    accent: '#9aa6b8',
-    accent2: '#7f8ea3',
-    ambient: '#20242b',
-    sidebarOpacity: 0.86,
-    sidebarBlur: 12,
-    sidebarRadius: 10,
-    maskDark: 0.5,
-    maskLight: 0.34,
-    borderBrightness: 0.12,
-    shadowStrength: 0.28,
-    motionLevel: 'reduced',
-    sidebarWidth: 248,
-    sidebarExpanded: true
-  })
-]
+const legacyIds = new Set(['aurora-purple', 'crimson-night', 'mono-graphite'])
+
+const BUILTIN: ThemeSpec[] = (['dark', 'light'] as const).map((mode) => spec({
+  id: mode === 'dark' ? 'deep-sea-blue' : 'morning-mist',
+  name: mode === 'dark' ? '深色' : '浅色',
+  description: '',
+  mode,
+  accent: mode === 'dark' ? '#9fbfff' : '#284abf',
+  accent2: '',
+  ambient: '',
+  sidebarOpacity: 1,
+  sidebarBlur: 0,
+  sidebarRadius: 0,
+  maskDark: 0,
+  maskLight: 0,
+  borderBrightness: 0,
+  shadowStrength: 0,
+  motionLevel: 'full',
+  sidebarWidth: 212,
+  sidebarExpanded: true
+}))
 
 /** 没有激活主题 / 主题被删掉时的兜底 */
 const FALLBACK_ID = 'deep-sea-blue'
@@ -190,34 +87,14 @@ export function apply(id: string): AppSettings {
     sidebarRadius: t.sidebarRadius,
     sidebarWidth: t.sidebarWidth,
     sidebarExpanded: t.sidebarExpanded,
-    motionLevel: t.motionLevel,
-    wallpaperAdjust: {
-      ...settings.get().wallpaperAdjust,
-      maskDark: t.maskDark,
-      maskLight: t.maskLight
-    }
+    motionLevel: t.motionLevel
   })
 }
 
-/**
- * 启动时把「当前主题」的强调色与环境色真正补进设置。
- *
- * 为什么需要这一步：`accent` / `ambient` 的语义是「空串 = 跟随当前主题」，
- * 但渲染层只认具体颜色值 —— 空串会让它落回 tokens.css 里那个通用默认蓝。
- * 结果就是：界面说「当前主题：深海蓝」，画的却是默认蓝，五套主题看起来只剩
- * 深浅模式的差别。设置文件和界面对齐了，用户才不会觉得主题是摆设。
- *
- * 只在为空时补，且不碰用户在设置面板里手调过的值。
- */
 export function syncActiveTheme(): AppSettings {
   const cur = settings.get()
-  if (cur.accent && cur.ambient) return cur
-  const t = find(cur.activeThemeId || '')
-  if (!t) return cur
-  return settings.set({
-    ...(cur.accent ? {} : { accent: t.accent }),
-    ...(cur.ambient ? {} : { ambient: t.ambient })
-  })
+  if (!legacyIds.has(cur.activeThemeId)) return cur
+  return settings.set({ activeThemeId: cur.appearanceMode === 'light' ? 'morning-mist' : FALLBACK_ID })
 }
 
 /* ------------------------------------------------------------------ *
@@ -249,16 +126,15 @@ export function save(input: Partial<ThemeSpec> & { name: string }): ThemeSpec {
     name,
     builtin: false,
     description: input.description ?? '',
-    wallpaperId: input.wallpaperId ?? cur.wallpaper?.id ?? null,
     mode: input.mode ?? (cur.appearanceMode === 'light' ? 'light' : 'dark'),
-    accent: input.accent || cur.accent || '#6ea8ff',
-    accent2: input.accent2 || '#59e2d0',
-    ambient: input.ambient || cur.ambient || '#1c2a47',
+    accent: input.accent || cur.accent || '#9fbfff',
+    accent2: input.accent2 || '',
+    ambient: input.ambient || cur.ambient || '',
     sidebarOpacity: input.sidebarOpacity ?? cur.sidebarOpacity,
     sidebarBlur: input.sidebarBlur ?? cur.sidebarBlur,
     sidebarRadius: input.sidebarRadius ?? cur.sidebarRadius,
-    maskDark: input.maskDark ?? cur.wallpaperAdjust.maskDark,
-    maskLight: input.maskLight ?? cur.wallpaperAdjust.maskLight,
+    maskDark: input.maskDark ?? 0,
+    maskLight: input.maskLight ?? 0,
     borderBrightness: input.borderBrightness ?? 0.18,
     shadowStrength: input.shadowStrength ?? 0.5,
     motionLevel: input.motionLevel ?? cur.motionLevel,
@@ -322,9 +198,7 @@ export async function exportTheme(win: BrowserWindow | null, id: string): Promis
       format: THEME_FILE_FORMAT,
       version: 1,
       exportedAt: Date.now(),
-      theme: { ...t, builtin: false },
-      // 壁纸图片本身不带走，只带调参
-      wallpaperAdjust: settings.get().wallpaperAdjust
+      theme: { ...t, builtin: false }
     }
     writeFileSync(res.filePath, JSON.stringify(payload, null, 2), 'utf8')
     return { ok: true, path: res.filePath, error: null }

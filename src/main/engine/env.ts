@@ -25,15 +25,17 @@
  */
 
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import type { Dirent } from 'node:fs'
-import { delimiter, dirname, join } from 'node:path'
+import { statSync as statPhysical } from 'node:original-fs'
+import { basename, delimiter, dirname, isAbsolute, join } from 'node:path'
 import { homedir } from 'node:os'
 import { app } from 'electron'
 
 import type { AppSettings, DiscoveryStep, RuntimeInfo } from '../../shared/types'
 import { DEFAULT_SETTINGS } from '../../shared/ipc'
 import * as settingsStore from './settings'
+import { applyProxyEnv, snapshot } from './nethealth'
 
 /* ------------------------------------------------------------------ *
  * 小工具
@@ -77,7 +79,7 @@ function readJson(path: string): Record<string, any> | null {
     if (!existsSync(path)) return null
     const text = readFileSync(path, 'utf8')
     if (!text.trim()) return null
-    const parsed = JSON.parse(text)
+    const parsed = JSON.parse(text.replace(/^\uFEFF/, ''))
     return parsed && typeof parsed === 'object' ? (parsed as Record<string, any>) : null
   } catch {
     return null
@@ -220,18 +222,23 @@ function resolveDshHome(): { home: string; from: string } {
     guesses.push({ path: join(localAppData, 'dsh'), from: '扫描命中' })
     guesses.push({ path: join(localAppData, 'DeepSeek Harness'), from: '扫描命中' })
   }
+  const install = installRootCache?.value
+  if (install) {
+    guesses.push({ path: join(install, '.dsh'), from: '便携版数据目录' })
+    guesses.push({ path: join(dirname(install), '.dsh'), from: '便携版数据目录' })
+  }
 
   for (const c of explicit) {
-    if (c.path && pathExists(c.path)) {
+    if (statSync(c.path, { throwIfNoEntry: false })?.isDirectory()) {
       dshHomeCache = { home: c.path, from: c.from }
       return dshHomeCache
     }
   }
-  for (const c of [...explicit, ...guesses]) {
-    if (looksLikeDshHome(c.path)) {
-      dshHomeCache = { home: c.path, from: c.from === '默认 <home>/.dsh' ? c.from : '扫描命中' }
-      return dshHomeCache
-    }
+  const guessed = guesses.find((c) => pathExists(join(c.path, 'profiles'))) ??
+    guesses.find((c) => looksLikeDshHome(c.path))
+  if (guessed) {
+    dshHomeCache = { home: guessed.path, from: guessed.from }
+    return dshHomeCache
   }
 
   dshHomeCache = { home: join(home, '.dsh'), from: '默认 <home>/.dsh' }
@@ -261,11 +268,39 @@ interface InstallRootCandidate {
   group: string
 }
 
-/** 校验：<候选>/resources/app/package.json 存在且 name === '@deepseek-ai/dsh-desktop' */
+export const DSH_EXE_NAMES = ['DeepSeek Harness.exe', 'DeepSeekHarness.exe', 'deepseek-harness.exe', 'DSH Desktop.exe']
+
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
 function isValidInstallRoot(dir: string): boolean {
-  if (!dir) return false
+  if (!dir || !isAbsolute(dir)) return false
   const json = readJson(join(dir, 'resources', 'app', 'package.json'))
-  return json?.name === '@deepseek-ai/dsh-desktop'
+  if (json?.name === '@deepseek-ai/dsh-desktop') return true
+  if (!isWin() || !DSH_EXE_NAMES.some((exe) => isFile(join(dir, exe)))) return false
+  try {
+    // Electron's normal fs treats the archive itself as a virtual directory.
+    const asar = statPhysical(join(dir, 'resources', 'app.asar'), { throwIfNoEntry: false })
+    return !!asar?.isFile() && asar.size > 0
+  } catch {
+    return false
+  }
+}
+
+function rootFromPath(raw: string): string {
+  const expanded = stripQuotes(raw).replace(/%([^%]+)%/g, (match, name: string) => process.env[name] ?? match)
+  let dir = toNativePath(expanded)
+  if (/\.exe$/i.test(dir)) dir = dirname(dir)
+  if (/^app(?:\.asar(?:\.unpacked)?)?$/i.test(basename(dir)) && /^resources$/i.test(basename(dirname(dir)))) {
+    dir = dirname(dirname(dir))
+  }
+  if (/^resources$/i.test(basename(dir))) dir = dirname(dir)
+  return dir
 }
 
 /**
@@ -314,7 +349,7 @@ function hintFileRoots(): Array<{ path: string; from: string }> {
 
 /* ---- B. 固定猜测（名字变体） ---------------------------------------- */
 
-const NAME_VARIANTS = ['DeepSeek Harness', 'DeepSeekHarness', 'DSH Desktop', 'deepseek-harness']
+const NAME_VARIANTS = ['DeepSeek Harness', 'DeepSeekHarness', 'DSH Desktop', 'deepseek-harness', 'dsh-desktop']
 
 function fixedGuessRoots(): Array<{ path: string; from: string }> {
   const out: Array<{ path: string; from: string }> = []
@@ -327,9 +362,9 @@ function fixedGuessRoots(): Array<{ path: string; from: string }> {
   if (userPrograms) for (const n of NAME_VARIANTS) out.push({ path: join(userPrograms, n), from: '常见安装位置' })
 
   // %PROGRAMFILES% / %PROGRAMFILES(X86)%\<变体>
-  for (const base of [programFiles, programFilesX86]) {
+  for (const base of [programFiles, programFilesX86, envDir('ProgramW6432')]) {
     if (!base) continue
-    for (const n of ['DeepSeek Harness', 'DeepSeekHarness']) out.push({ path: join(base, n), from: '常见安装位置' })
+    for (const n of NAME_VARIANTS) out.push({ path: join(base, n), from: '常见安装位置' })
   }
 
   // %LOCALAPPDATA% 直下
@@ -367,9 +402,17 @@ function lnkSearchDirs(): string[] {
   const appData = envDir('APPDATA')
   const programData = envDir('ProgramData')
   const dirs = [join(home, 'Desktop')]
+  try {
+    dirs.unshift(app.getPath('desktop'))
+  } catch { /* the default path remains available */ }
+  const publicProfile = envDir('PUBLIC')
+  if (publicProfile) dirs.push(join(publicProfile, 'Desktop'))
+  for (const oneDrive of [envDir('OneDrive'), envDir('OneDriveConsumer'), envDir('OneDriveCommercial')]) {
+    if (oneDrive) dirs.push(join(oneDrive, 'Desktop'))
+  }
   if (appData) dirs.push(join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs'))
   if (programData) dirs.push(join(programData, 'Microsoft', 'Windows', 'Start Menu', 'Programs'))
-  return dirs
+  return [...new Set(dirs)]
 }
 
 /**
@@ -397,7 +440,7 @@ function collectLnkFiles(log: DiscoveryLog): string[] {
         continue
       }
       if (!e.isFile() || !/\.lnk$/i.test(e.name)) continue
-      if (!/deepseek|harness|dsh/i.test(e.name)) continue
+      if (!/(?:deep[\s_-]*seek|harness|(?:^|[^a-z0-9])dsh(?:[^a-z0-9]|$))/i.test(e.name)) continue
       budget.files++
       out.push(join(dir, e.name))
     }
@@ -455,7 +498,7 @@ function lnkPathVariants(lnkFile: string): string[] {
 
 /* ---- E. 磁盘扫描（有界兜底） ---------------------------------------- */
 
-const DRIVE_LETTERS = ['C', 'D', 'E', 'F', 'G', 'H']
+const DRIVE_LETTERS = 'CDEFGHIJKLMNOPQRSTUVWXYZ'
 
 /**
  * 系统目录绝不可能装 DSH，先排掉能省掉一大半 readdir 预算。
@@ -607,7 +650,7 @@ function installRootCandidates(log: DiscoveryLog, valid: (p: string) => boolean)
   const out: InstallRootCandidate[] = []
   const seen = new Set<string>()
   const push = (raw: string, from: string, group: string): void => {
-    const p = toNativePath(raw)
+    const p = rootFromPath(raw)
     if (!p) return
     const key = p.toLowerCase()
     if (seen.has(key)) return
@@ -622,6 +665,9 @@ function installRootCandidates(log: DiscoveryLog, valid: (p: string) => boolean)
   const fromEnv = process.env.DSH_INSTALL_ROOT
   if (typeof fromEnv === 'string' && fromEnv.trim()) push(fromEnv, 'DSH_INSTALL_ROOT 环境变量', '环境变量')
   for (const h of hintFileRoots()) push(h.path, h.from, '提示文件')
+  for (const entry of (process.env.PATH ?? '').split(delimiter)) {
+    if (/deepseek|harness|dsh-desktop/i.test(entry)) push(entry, 'PATH 环境变量', '环境变量')
+  }
 
   // B. 固定猜测
   for (const g of fixedGuessRoots()) push(g.path, g.from, '固定猜测')
@@ -646,7 +692,7 @@ function installRootCandidates(log: DiscoveryLog, valid: (p: string) => boolean)
   // D. 快捷方式（二进制解析，不开子进程）
   if (ctx.anyValid()) {
     log.add('快捷方式', '', false, '跳过：前面的候选里已经命中有效安装根，省掉 .lnk 解析')
-  } else {
+  } else if (isWin()) {
     const lnks = collectLnkFiles(log)
     if (!lnks.length) {
       log.add('快捷方式', '', false, '桌面 / 开始菜单里没有名字带 deepseek / harness / dsh 的 .lnk')
@@ -655,13 +701,6 @@ function installRootCandidates(log: DiscoveryLog, valid: (p: string) => boolean)
       for (const cand of lnkPathVariants(lnk)) push(cand, '快捷方式', '快捷方式')
     }
     log.add('快捷方式', lnks[0] ?? '', !!lnks.length, `二进制字符串扫描了 ${lnks.length} 个快捷方式（同步，不启动子进程）`)
-  }
-
-  // E. 磁盘扫描（有界兜底）
-  if (ctx.anyValid()) {
-    log.add('磁盘扫描', '', false, '跳过：前面的候选里已经命中有效安装根，省掉整盘遍历')
-  } else {
-    diskScanRoots(ctx)
   }
 
   return out
@@ -683,41 +722,22 @@ function resolveInstallRoot(
 
   const fromSettings = candidates.find((c) => c.from === '设置')
   if (fromSettings) {
-    if (!pathExists(fromSettings.path)) {
-      /* 目录都不存在（多半是打错字或盘符不对）—— 这是唯一拒绝用户手填的情形。 */
-      warnings?.push(`设置里的安装根目录不存在：${fromSettings.path} —— 检查一下路径有没有打错。`)
-    } else if (!valid(fromSettings.path)) {
-      /* ★ 目录在、但结构不标准（没有 resources/app/package.json）。
-       *   典型场景：从别的电脑整目录拷来的绿色版、或目录名变了体。
-       *   旧逻辑把用户手填的值当普通候选一样丢掉 → installRoot 变 null →
-       *   启动报「<安装目录未知>」—— 用户明明指了路，却被当成没指。
-       *   现在：**用户填的目录存在就用**。启动 / 退出 DSH 只需要在那里找到
-       *   exe（dshproc.locateExePath 自己会扫顶层）；结构不标准只影响官方通道
-       *   （dshpm 找 <root>/resources/app/dsh/node_modules）—— 它会退化到
-       *   插件台自带的 pnpm，装插件不受影响。 */
-      warnings?.push(
-        `已按设置里的目录用上 DSH：${fromSettings.path}（结构不标准：没有 resources/app/package.json —— 启动 / 退出 DSH 没问题，装插件走自带运行时，不受影响）`
-      )
+    if (!valid(fromSettings.path) && !DSH_EXE_NAMES.some((exe) => isFile(join(fromSettings.path, exe)))) {
+      warnings?.push(`设置中的目录未通过 DSH 校验：${fromSettings.path}`)
     }
   }
 
   let root: string | null = null
   let from: string | null = null
   for (const c of candidates) {
-    /* ★ 「设置」是用户亲手填的，免结构校验 —— 目录存在即采纳；
-     *   其余候选（环境变量 / 提示文件 / 固定猜测 / 快捷方式 / 磁盘扫描）都是猜的，
-     *   必须过结构校验才可信。两类候选两个判据，不能一刀切 ——
-     *   一刀切的结果就是「用户指了路，程序不认」。 */
-    const ok = c.from === '设置' ? pathExists(c.path) : valid(c.path)
+    const ok = valid(c.path) || (c.from === '设置' && DSH_EXE_NAMES.some((exe) => isFile(join(c.path, exe))))
     sink.add(
       c.group,
       c.path,
       ok,
       ok
-        ? c.from === '设置'
-          ? '用户手填的目录，已直接采纳（启动 / 退出 DSH 时在这里找 exe；结构是否标准不影响采纳）'
-          : '命中：resources/app/package.json 的 name = @deepseek-ai/dsh-desktop'
-        : '没有 resources/app/package.json，或包名不是 @deepseek-ai/dsh-desktop'
+        ? '已识别 DSH 安装结构或桌面程序'
+        : '没有识别到 DSH 安装结构'
     )
     if (ok) {
       root = c.path
@@ -729,7 +749,7 @@ function resolveInstallRoot(
   sink.finish()
   /* 注意措辞：没找到安装根**不是错误**，只是「启动 / 退出 DSH」两个按钮用不上。
    * 这里以前写「请到设置里手动指定」，读起来像环境坏了 —— 而装插件根本不看它。 */
-  if (!root) warnings?.push('没找到 DSH 桌面端的安装目录（不影响装插件，只影响「启动 / 退出 DSH」）')
+  if (!root && !installRootCache?.value) warnings?.push('未找到 DSH 桌面端安装目录')
   return { root, from }
 }
 
@@ -1270,10 +1290,12 @@ function runVersion(cmd: string, args: string[], asNode = false): Promise<string
  * 回调里 stdout 的类型写成 Buffer | string 是为了兼容 encoding 被推断成 string 的情况。
  */
 function decodeToolOutput(buf: Buffer): string {
+  if (buf[0] === 0xff && buf[1] === 0xfe) return buf.toString('utf16le').replace(/^\uFEFF/, '')
+  if (buf[1] === 0 && buf[3] === 0) return buf.toString('utf16le')
   try {
-    return new TextDecoder('gbk').decode(buf)
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf)
   } catch {
-    return buf.toString('latin1')
+    return new TextDecoder('gbk').decode(buf)
   }
 }
 
@@ -1355,13 +1377,12 @@ function rootsFromRegEntry(e: RegEntry): Array<{ path: string; how: string }> {
 
   const un = e.values.get('UninstallString') ?? ''
   const quoted = /"([^"]+\.exe)"/i.exec(un)
-  const bare = quoted ? null : /([A-Za-z]:\\[^\s"]*?\.exe)/i.exec(un)
+  const bare = /((?:[A-Za-z]:\\|%[^%]+%\\)[^"\r\n]*?\.exe)(?=\s|$)/i.exec(un)
   const unExe = quoted?.[1] ?? bare?.[1]
-  if (unExe) out.push({ path: dirname(stripQuotes(unExe)), how: 'UninstallString 反推' })
+  if (unExe) out.push({ path: unExe, how: 'UninstallString' })
 
-  const iconRaw = stripQuotes(e.values.get('DisplayIcon') ?? '')
-  const icon = iconRaw.replace(/,\s*-?\d+$/, '').trim()
-  if (icon && /\.exe$/i.test(icon)) out.push({ path: dirname(icon), how: 'DisplayIcon 反推' })
+  const icon = stripQuotes((e.values.get('DisplayIcon') ?? '').replace(/,\s*-?\d+$/, ''))
+  if (icon && /\.exe$/i.test(icon)) out.push({ path: icon, how: 'DisplayIcon' })
 
   return out
 }
@@ -1376,7 +1397,26 @@ function entryLooksLikeDsh(e: RegEntry): boolean {
 
 async function registryRoots(log: DiscoveryLog, valid: (p: string) => boolean): Promise<string | null> {
   if (!isWin()) return null
-  const outputs = await Promise.all(REG_UNINSTALL_HIVES.map((h) => execCapture('reg.exe', ['query', h, '/s'], 8000)))
+  const paths = ['HKCU', 'HKLM'].flatMap((hive) => DSH_EXE_NAMES.map((exe) =>
+    `${hive}\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\${exe}`
+  ))
+  const lookup = async () => {
+    const matches = await Promise.all(paths.map((key) => execCapture('reg.exe', ['query', key, '/ve'], 4000)))
+    for (let i = 0; i < matches.length; i += 1) {
+      const value = /^\s+.+?\s{2,}REG_(?:EXPAND_)?SZ\s+(.+)$/m.exec(matches[i])?.[1]
+      if (!value) continue
+      const root = rootFromPath(value)
+      const ok = valid(root)
+      log.add('注册表', root, ok, `App Paths · ${paths[i]}`)
+      if (ok) return root
+    }
+    return null
+  }
+  const [registered, outputs] = await Promise.all([
+    lookup(),
+    Promise.all(REG_UNINSTALL_HIVES.map((h) => execCapture('reg.exe', ['query', h, '/s'], 8000)))
+  ])
+  if (registered) return registered
   let found: string | null = null
 
   for (let i = 0; i < REG_UNINSTALL_HIVES.length; i++) {
@@ -1393,7 +1433,7 @@ async function registryRoots(log: DiscoveryLog, valid: (p: string) => boolean): 
     }
     for (const e of entries) {
       for (const c of rootsFromRegEntry(e)) {
-        const p = toNativePath(c.path)
+        const p = rootFromPath(c.path)
         if (!p) continue
         const ok = valid(p)
         log.add('注册表', p, ok, ok ? `命中：来自「${e.displayName || e.key}」的 ${c.how}` : `「${e.displayName || e.key}」的 ${c.how} 不是安装根`)
@@ -1418,10 +1458,12 @@ async function registryRoots(log: DiscoveryLog, valid: (p: string) => boolean): 
  *   多个候选时按「exe 名长得像主程序」排序：DeepSeek Harness.exe 在前，
  *   名字里只沾了个 dsh 的第三方进程垫底 —— 免得一次误采纳把好结果占住。
  */
-async function processRoots(log: DiscoveryLog): Promise<string | null> {
+const UTF8_POWERSHELL = '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); '
+
+async function processRoots(log: DiscoveryLog, valid: (p: string) => boolean): Promise<string | null> {
   if (!isWin()) return null
   const script =
-    'Get-CimInstance Win32_Process -Filter "Name LIKE \'%DeepSeek%\' OR Name LIKE \'%Harness%\' OR Name LIKE \'%dsh%\'" | ' +
+    UTF8_POWERSHELL + 'Get-CimInstance Win32_Process -Filter "Name LIKE \'%DeepSeek%\' OR Name LIKE \'%Harness%\' OR Name LIKE \'%dsh%\'" | ' +
     'Select-Object -ExpandProperty ExecutablePath'
   const out = await execCapture('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], 8000)
   const self = process.execPath ? process.execPath.toLowerCase() : ''
@@ -1454,13 +1496,13 @@ async function processRoots(log: DiscoveryLog): Promise<string | null> {
       log.add('运行中的进程', p, false, '跳过：插件台的另一个实例')
       continue
     }
-    if (/uninstall|unins\d*|setup|update/i.test(lower)) {
+    if (/uninstall|unins\d*|setup|update/i.test(basename(lower))) {
       log.add('运行中的进程', p, false, '跳过：看名字是卸载器 / 更新器，不是主程序')
       continue
     }
-    const dir = dirname(p)
-    if (!pathExists(dir)) {
-      log.add('运行中的进程', dir, false, `进程 ${p} 报的目录居然不存在 —— 当作噪音丢弃`)
+    const dir = rootFromPath(p)
+    if (!valid(dir)) {
+      log.add('运行中的进程', p, false, '进程目录未通过 DSH 安装校验')
       continue
     }
     const base = (lower.split('\\').pop() ?? '').replace(/\.exe$/, '')
@@ -1484,7 +1526,7 @@ async function processRoots(log: DiscoveryLog): Promise<string | null> {
     '运行中的进程',
     best.dir,
     true,
-    `命中：${best.exe} 正在运行，它的目录就是安装位置（进程路径是操作系统报告的事实，直接采纳；结构是否标准不影响 —— 「启动 / 退出 DSH」只需要在这里找到 exe）`
+    `运行中的桌面程序：${best.exe}`
   )
   return best.dir
 }
@@ -1499,7 +1541,7 @@ async function wscriptLnkRoots(log: DiscoveryLog, valid: (p: string) => boolean)
   const files = collectLnkFiles(log).slice(0, 20)
   if (!files.length) return null
 
-  const parts: string[] = ['$s = New-Object -ComObject WScript.Shell']
+  const parts: string[] = [`${UTF8_POWERSHELL}$s = New-Object -ComObject WScript.Shell`]
   files.forEach((f, i) => {
     const esc = f.replace(/'/g, "''")
     parts.push(`Write-Output ('<<${i}>>')`)
@@ -1519,7 +1561,7 @@ async function wscriptLnkRoots(log: DiscoveryLog, valid: (p: string) => boolean)
     if (!line || idx < 0) continue
     const lnk = files[idx] ?? ''
     const target = stripQuotes(line)
-    const dir = dirname(toNativePath(target))
+    const dir = rootFromPath(target)
     const ok = valid(dir)
     log.add('快捷方式', dir || target, ok, ok ? `命中：WScript 解析 ${lnk} 得到目标 ${target}` : `WScript 解析 ${lnk} 得到 ${target || '(空)'}，不是安装根`)
     if (ok && !found) found = dir
@@ -1534,69 +1576,85 @@ async function wscriptLnkRoots(log: DiscoveryLog, valid: (p: string) => boolean)
  * 为什么不放在 getInstallRoot() 里：那是同步的、被到处调用（热路径）。
  * 这里的每条都要起 PowerShell / reg.exe，几百毫秒起步。所以拆成两段：
  * 同步的先把能拿的拿到（保证应用能起来），异步的随后补一刀；
- * 找到了就写进本模块的 installRootCache（调用方再决定要不要落到 settings），
- * 之后所有人走缓存。
- *
- * 注意：这里只更新「进程内缓存」，不写 settings —— 落盘由 IPC 层统一做（只写空值、
- * 绝不覆盖用户手填）。这样探测函数保持纯粹，落盘规则只有一处。
+ * 找到的路径由 getInstallRoot() 通过进程内缓存共享。
  */
-export async function enrichInstallRoot(): Promise<{ root: string | null; from: string | null; steps: DiscoveryStep[] }> {
+type EnrichedRoot = { root: string | null; from: string | null; steps: DiscoveryStep[] }
+let enrichment: Promise<EnrichedRoot> | null = null
+let discoveryGeneration = 0
+let backgroundSteps: DiscoveryStep[] = []
+
+export function enrichInstallRoot(): Promise<EnrichedRoot> {
+  if (enrichment) return enrichment
+  const run = discoverInstallRoot(discoveryGeneration).finally(() => {
+    if (enrichment === run) enrichment = null
+  })
+  enrichment = run
+  return run
+}
+
+async function discoverInstallRoot(generation: number): Promise<EnrichedRoot> {
   const steps: DiscoveryStep[] = []
   const log = new DiscoveryLog(steps)
   const valid = makeValidityCache()
-
   const syncRoot = getInstallRoot()
-  log.add(
-    '设置',
-    syncRoot ?? '',
-    !!syncRoot,
-    syncRoot ? `同步路由已经拿到安装根：${syncRoot}（异步路由继续跑，用于诊断与兜底）` : '同步路由没拿到安装根，转异步路由'
-  )
-
+  if (syncRoot || !isWin()) return { root: syncRoot, from: installRootCache?.from ?? null, steps }
   let root: string | null = null
   let from: string | null = null
-
-  try {
-    const reg = await registryRoots(log, valid)
-    if (reg) {
-      root = reg
-      from = '注册表'
-    }
-  } catch (e) {
-    log.add('注册表', '', false, `注册表路由异常：${String((e as Error)?.message ?? e)}`)
-  }
-
-  try {
-    // 进程路由免结构校验（函数内部自带理由），签名不再吃 valid。
-    const proc = await processRoots(log)
-    if (proc && !root) {
-      root = proc
-      from = '运行中的进程'
-    }
-  } catch (e) {
-    log.add('运行中的进程', '', false, `进程路由异常：${String((e as Error)?.message ?? e)}`)
-  }
-
-  if (!root && !syncRoot) {
+  const routes = [
+    { from: '注册表', search: (trace: DiscoveryLog) => registryRoots(trace, valid) },
+    { from: '运行中的进程', search: (trace: DiscoveryLog) => processRoots(trace, valid) },
+    { from: '快捷方式', search: (trace: DiscoveryLog) => wscriptLnkRoots(trace, valid) }
+  ]
+  const results = await Promise.all(routes.map(async (route) => {
+    const routeSteps: DiscoveryStep[] = []
+    const trace = new DiscoveryLog(routeSteps)
+    let path: string | null = null
     try {
-      const lnk = await wscriptLnkRoots(log, valid)
-      if (lnk) {
-        root = lnk
-        from = '快捷方式'
-      }
-    } catch (e) {
-      log.add('快捷方式', '', false, `WScript 路由异常：${String((e as Error)?.message ?? e)}`)
+      path = await route.search(trace)
+    } catch (error) {
+      trace.add(route.from, '', false, error instanceof Error ? error.message : String(error))
     }
-  } else if (!root) {
-    log.add('快捷方式', '', false, '跳过：同步路由已经拿到安装根了')
+    trace.finish()
+    return { from: route.from, path, steps: routeSteps }
+  }))
+  if (generation !== discoveryGeneration) return { root: null, from: null, steps }
+  for (const candidate of results) {
+    for (const step of candidate.steps) log.add(step.group, step.path, step.ok, step.detail)
+    if (!root && candidate.path) {
+      root = candidate.path
+      from = candidate.from
+    }
   }
-
+  if (!root) {
+    const seen = new Set<string>()
+    diskScanRoots({
+      push(path, source, group) {
+        const key = path.toLowerCase()
+        if (root || seen.has(key)) return
+        seen.add(key)
+        const ok = valid(path)
+        log.add(group, path, ok, ok ? '已识别 DSH 安装结构' : '无 DSH 安装标记')
+        if (ok) {
+          root = path
+          from = source
+        }
+      },
+      anyValid: () => root !== null,
+      log
+    })
+    if (root) {
+      log.add('结果', root, true, '磁盘扫描命中')
+    }
+  }
   if (root) {
     installRootCache = { value: root, from }
-    log.add('设置', root, true, `异步路由命中安装根（来源：${from}），已写入进程内缓存`)
+    dshHomeCache = null
+    nodePathCache = null
+    siblingRuntimesCache = null
   }
-
   log.finish()
+  backgroundSteps = steps
+  infoCache = null
   return { root, from, steps }
 }
 
@@ -1608,6 +1666,9 @@ let infoCache: Promise<RuntimeInfo> | null = null
 
 /** 清缓存；设置变更后由 IPC 层调用 */
 export function invalidate(): void {
+  discoveryGeneration += 1
+  enrichment = null
+  backgroundSteps = []
   bundledCache = undefined
   infoCache = null
   installRootCache = null
@@ -1639,13 +1700,6 @@ async function buildRuntimeInfo(): Promise<RuntimeInfo> {
   const warnings: string[] = []
   const steps: DiscoveryStep[] = []
 
-  const home = resolveDshHome()
-  const dshHome = home.home
-  const homeLog = new DiscoveryLog(steps)
-  homeLog.add('DSH_HOME', dshHome, pathExists(dshHome), `来源：${home.from}${pathExists(dshHome) ? '' : '（目录不存在）'}`)
-  homeLog.finish()
-  if (!pathExists(dshHome)) warnings.push(`DSH_HOME 目录不存在：${dshHome}`)
-
   const resolved = resolveInstallRoot(warnings, steps)
 
   // 异步路由（注册表 / 运行中的进程）可能已经找到一个；别让同步路由把它盖成 null
@@ -1654,16 +1708,22 @@ async function buildRuntimeInfo(): Promise<RuntimeInfo> {
   const installRootFrom = resolved.root ? resolved.from : installRoot ? (cached?.from ?? null) : null
   installRootCache = { value: installRoot, from: installRootFrom }
 
-  const appDir = installRoot ? join(installRoot, 'resources', 'app') : null
-  const desktopVersion = appDir ? readJsonVersion(join(appDir, 'package.json')) : null
-  const runtimeVersion = appDir ? readJsonVersion(join(appDir, 'dsh', 'package.json')) : null
-
-  let dshCliPath: string | null = null
-  if (appDir) {
-    const cli = join(appDir, 'dsh', 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
-    if (pathExists(cli)) dshCliPath = cli
-    else warnings.push('安装目录里没找到 dsh CLI 入口（resources/app/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js），「重启 DSH」可能不可用')
-  }
+  if (cached?.value !== installRoot) dshHomeCache = null
+  const home = resolveDshHome()
+  const dshHome = home.home
+  const homeLog = new DiscoveryLog(steps)
+  homeLog.add('DSH_HOME', dshHome, pathExists(dshHome), `来源：${home.from}${pathExists(dshHome) ? '' : '（目录不存在）'}`)
+  if (!pathExists(dshHome)) warnings.push(`DSH_HOME 目录不存在：${dshHome}`)
+  const appDirs = installRoot
+    ? ['app', 'app.asar', 'app.asar.unpacked'].map((name) => join(installRoot, 'resources', name))
+    : []
+  const desktopVersion = appDirs.map((dir) => readJsonVersion(join(dir, 'package.json'))).find(Boolean) ?? null
+  const runtimeVersion = appDirs.map((dir) => readJsonVersion(join(dir, 'dsh', 'package.json'))).find(Boolean) ?? null
+  const dshCliPath = appDirs
+    .filter((dir) => basename(dir) !== 'app.asar')
+    .map((dir) => join(dir, 'dsh', 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'))
+    .find(isFile) ?? null
+  if (installRoot && !dshCliPath) warnings.push('安装目录里没找到可直接运行的 DSH CLI 入口')
   if (installRoot && !desktopVersion) {
     warnings.push('桌面端 package.json 读取失败，无法确定桌面端版本')
   }
@@ -1711,7 +1771,7 @@ async function buildRuntimeInfo(): Promise<RuntimeInfo> {
     dshHomeFrom: home.from,
     installRoot,
     installRootFrom,
-    discovery: clampDiscoverySteps(steps),
+    discovery: clampDiscoverySteps([...steps, ...backgroundSteps]),
     desktopVersion,
     runtimeVersion,
     dshCliPath,
@@ -1731,15 +1791,8 @@ async function buildRuntimeInfo(): Promise<RuntimeInfo> {
  */
 export async function getRuntimeInfo(opts?: { deep?: boolean }): Promise<RuntimeInfo> {
   if (opts?.deep) {
-    infoCache = null
-    const enriched = await enrichInstallRoot().catch(() => ({ root: null, from: null, steps: [] as DiscoveryStep[] }))
-    const info = await getRuntimeInfo()
-    return {
-      ...info,
-      installRoot: info.installRoot ?? enriched.root,
-      installRootFrom: info.installRootFrom ?? (enriched.root ? enriched.from : null),
-      discovery: clampDiscoverySteps([...info.discovery, ...enriched.steps])
-    }
+    await enrichInstallRoot()
+    return getRuntimeInfo()
   }
 
   if (infoCache) return infoCache
@@ -1748,7 +1801,7 @@ export async function getRuntimeInfo(opts?: { deep?: boolean }): Promise<Runtime
   try {
     return await p
   } catch {
-    infoCache = null
+    if (infoCache === p) infoCache = null
     return fallbackRuntimeInfo()
   }
 }
@@ -1795,17 +1848,11 @@ function pathKeyName(env: NodeJS.ProcessEnv): string {
 }
 
 /** 拼给 pnpm / node 子进程用的环境变量 */
-export function buildChildEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
+export function buildChildEnv(extra?: Record<string, string>, proxy = snapshot().effectiveProxy): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env }
   const s = safeSettings()
 
-  if (s.proxy) {
-    for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'npm_config_proxy', 'npm_config_https_proxy']) {
-      env[k] = s.proxy
-    }
-    env.NO_PROXY = 'localhost,127.0.0.1'
-    env.no_proxy = 'localhost,127.0.0.1'
-  }
+  applyProxyEnv(env, proxy)
 
   if (s.registry) env.npm_config_registry = s.registry
 

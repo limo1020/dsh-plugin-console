@@ -25,7 +25,8 @@ import { delimiter, join } from 'node:path'
 
 import * as pnpm from './pnpm'
 import { getProfileDir } from './env'
-import { get as getSettings } from './settings'
+import { applyProxyEnv, RouteFailure, withNetworkRoute } from './nethealth'
+import { safeLogText } from '../activity'
 
 /* ------------------------------------------------------------------ *
  * 类型
@@ -233,21 +234,9 @@ function resolveGitPath(): string | null {
   return found
 }
 
-function gitEnv(): NodeJS.ProcessEnv {
+function gitEnv(proxy: string | null): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env }
-  try {
-    const s = getSettings()
-    const proxy = typeof s.proxy === 'string' && s.proxy.trim() !== '' ? s.proxy.trim() : null
-    const url = proxy ? (/^\d+$/.test(proxy) ? `http://127.0.0.1:${proxy}` : proxy) : null
-    if (url) {
-      env.HTTP_PROXY = url
-      env.HTTPS_PROXY = url
-      env.http_proxy = url
-      env.https_proxy = url
-    }
-  } catch {
-    /* 设置读不到就不带代理，ls-remote 失败会走调用方的错误分支 */
-  }
+  applyProxyEnv(env, proxy)
   env.GIT_TERMINAL_PROMPT = '0'
   env.GIT_ASKPASS = 'echo'
   env.LC_ALL = 'C'
@@ -255,6 +244,43 @@ function gitEnv(): NodeJS.ProcessEnv {
 }
 
 const GIT_TIMEOUT_MS = 20 * 1000
+
+export async function readGitRefs(
+  url: string,
+  flags: string[],
+  refs: string[] = [],
+  timeoutMs = GIT_TIMEOUT_MS
+): Promise<{ ok: true; log: string } | { ok: false; error: string }> {
+  const gitPath = resolveGitPath()
+  if (!gitPath) return { ok: false, error: '没找到 git 命令，无法读取远端版本（试过常见安装目录和 PATH）' }
+  try {
+    const log = await withNetworkRoute(`Git ${safeLogText(url)}`, async (proxy) => {
+      const git = gitEnv(proxy)
+      const index = Number(git.GIT_CONFIG_COUNT) || 0
+      git.GIT_CONFIG_COUNT = String(index + 2)
+      git[`GIT_CONFIG_KEY_${index}`] = 'http.proxy'
+      git[`GIT_CONFIG_VALUE_${index}`] = proxy ?? ''
+      const origin = new URL(url).origin
+      git[`GIT_CONFIG_KEY_${index + 1}`] = `http.${origin}.proxy`
+      git[`GIT_CONFIG_VALUE_${index + 1}`] = proxy ?? ''
+      const result = await pnpm.runCommand(gitPath, ['ls-remote', ...flags, '--', url, ...refs], {
+        cwd: tmpdir(),
+        env: git,
+        timeoutMs
+      }).done
+      if (result.code === 0) return result.log
+      const tail = [...new Set(result.log.trim().split(/\r?\n/).filter(Boolean))].slice(-5).join('\n')
+      const error = safeLogText(`git 退出码 ${result.code ?? '—'}${tail ? `\n${tail}` : ''}`)
+      if (/proxy|connect tunnel|failed to connect|timed? out|connection (?:reset|refused|closed)|ssl|tls|could not resolve|empty reply|early eof|returned error: (?:502|503|504)|超时/i.test(tail)) {
+        throw new RouteFailure(error)
+      }
+      throw new Error(error)
+    })
+    return { ok: true, log }
+  } catch (error) {
+    return { ok: false, error: safeLogText(error instanceof Error ? error.message : String(error)) }
+  }
+}
 
 /**
  * 从 tag 名里剥出版本号。
@@ -323,23 +349,11 @@ export async function latestGitTag(
   const url = normalizeGitUrl(gitUrl)
   if (!url) return { ok: false, error: '这不是一个可用的 git 地址' }
 
-  const gitPath = resolveGitPath()
-  if (!gitPath) return { ok: false, error: '没找到 git 命令，读不到远端标签（装个 Git for Windows 就能用）' }
-
-  const handle = pnpm.runCommand(gitPath, ['ls-remote', '--tags', '--refs', url], {
-    cwd: tmpdir(),
-    env: gitEnv(),
-    timeoutMs: GIT_TIMEOUT_MS
-  })
-  const { code, log } = await handle.done
-
-  if (code !== 0) {
-    const tail = log.trim().split('\n').filter((l) => l.trim() !== '').slice(-3).join(' / ')
-    return { ok: false, error: `读远端标签失败：${tail || `git 退出码 ${String(code)}`}` }
-  }
+  const result = await readGitRefs(url, ['--tags', '--refs'])
+  if (!result.ok) return { ok: false, error: `读远端标签失败：${result.error}` }
 
   const tags: string[] = []
-  for (const line of log.split('\n')) {
+  for (const line of result.log.split('\n')) {
     const m = /refs\/tags\/(\S+)\s*$/.exec(line.trim())
     const tag = m?.[1]
     if (tag && tag !== '') tags.push(tag)
