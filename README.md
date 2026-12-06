@@ -15,7 +15,8 @@
 **插件市场**  
 ![插件市场的搜索栏、分类、排序和插件卡片](docs/screenshots/plugin-market.png)
 
-**字体与实时预览**  
+**字体与实时预览**
+
 ![字体页左侧选择字体，右侧预览正文、代码和终端](docs/screenshots/font-settings.png)
 
 截图使用独立的示例配置。
