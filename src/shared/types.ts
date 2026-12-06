@@ -733,7 +733,6 @@ export interface GalleryOptions {
 export interface GalleryProgress {
   requestId: string
   origin: string
-  index: number
   image: GalleryImage
 }
 

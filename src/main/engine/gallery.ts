@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, statSync } from 'node:fs'
-import { isAbsolute, join, relative, resolve } from 'node:path'
+import { readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
 
 import { DEFAULT_SETTINGS } from '../../shared/ipc'
 import type { GalleryImage, GalleryOptions, GalleryProgress, GalleryResult } from '../../shared/types'
@@ -49,8 +49,9 @@ const UA = 'DSH-Plugin-Console/0.1'
 const RAW_HOST = 'https://raw.githubusercontent.com'
 const DEFAULT_REGISTRY = 'https://registry.npmjs.org'
 
-/** 包内按这个顺序找 README */
-const LOCAL_READMES = ['README.md', 'readme.md', 'README_EN.md', 'README.zh-CN.md', 'docs/README.md'] as const
+const LOCAL_READMES = ['README.md', 'readme.md', 'README_EN.md', 'README.zh-CN.md', 'README.zh.md', 'docs/README.md']
+const GITHUB_READMES = ['README.md', 'README.zh-CN.md', 'README.zh.md', 'readme.md']
+const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i
 
 /** 只认这些扩展名（.svg 一律丢：README 里的 svg 基本都是徽章） */
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
@@ -133,12 +134,6 @@ const MAX_ASPECT_RATIO = 3.2
 const MIN_ASPECT_RATIO = 0.42
 
 /**
- * 比例过滤允许的补位数量：窄条图在下载完之后才被丢掉，
- * 若不额外多收几张，丢两张就只剩 6 张（明明后面还有真截图）。
- * 多收 RATIO_DROP_SLACK 张候选当缓冲，收尾再切回 MAX_IMAGES。
- */
-
-/**
  * 短边下限：README 里常混着小方块图标 / logo（180x180、256x256 这种），
  * 肉眼一眼能看出来，但宽高比检查放它们过去（1:1 很正常）。
  * 280px 这条线是按真实数据挑的：主流界面截图短边都在 400px 以上，
@@ -161,7 +156,7 @@ type ImageUpdate = Omit<GalleryProgress, 'requestId'>
 type OnImage = (update: ImageUpdate) => void
 interface GalleryTask {
   result: Promise<GalleryResult>
-  images: ImageUpdate[]
+  preview: ImageUpdate | null
   listeners: Set<OnImage>
 }
 
@@ -279,21 +274,6 @@ function repoText(v: unknown): string | null {
   const o = asObject(v)
   if (o) return asText(o.url) ?? asText(o.web)
   return null
-}
-
-/** child 是否真的在 parent 目录里（挡目录穿越） */
-function isInsideDir(parentDir: string, childPath: string): boolean {
-  try {
-    const parent = resolve(parentDir)
-    const child = resolve(childPath)
-    if (parent.toLowerCase() === child.toLowerCase()) return true
-    const rel = relative(parent, child)
-    if (!rel) return true
-    if (isAbsolute(rel)) return false
-    return !rel.split(/[\\/]/).includes('..')
-  } catch {
-    return false
-  }
 }
 
 function registryBase(): string {
@@ -534,57 +514,53 @@ function readSize(buf: Buffer, mime: string): Dims {
 interface GithubRef {
   owner: string
   repo: string
+  ref: string
+  dir: string
 }
 
-function cleanRef(ownerRaw: string, repoRaw: string): GithubRef | null {
-  const owner = ownerRaw.replace(/\.git$/i, '').replace(/[?#].*$/, '').trim()
-  const repo = repoRaw.replace(/\.git$/i, '').replace(/[?#].*$/, '').trim()
-  if (!owner || !repo) return null
-  if (owner === '.' || repo === '.') return null
-  return { owner, repo }
+function parseGithubRef(raw: string | null, directory?: unknown): GithubRef | null {
+  if (!raw) return null
+  const value = raw.replace(/^git\+/i, '')
+    .replace(/^(?:github:|git@github\.com:)/i, 'https://github.com/')
+  try {
+    const url = new URL(value)
+    if (url.hostname !== 'github.com') return null
+    const [owner, slug, view, ref, ...path] = url.pathname.split('/').filter(Boolean).map(decodeURIComponent)
+    const repo = slug?.replace(/\.git$/i, '')
+    if (!owner || !repo || !/^[\w-]+$/.test(owner) || !/^[\w.-]+$/.test(repo) || /^\.+$/.test(repo)) return null
+    const inTree = Boolean(ref && (view === 'tree' || view === 'blob'))
+    const dir = inTree
+      ? (view === 'blob' ? path.slice(0, -1) : path)
+      : (asText(directory) ?? '').split('/').filter(Boolean)
+    if (dir.some((segment) => /^[.]{1,2}$|[\\/\u0000-\u001f]/.test(segment))) return null
+    const revision = inTree ? ref! : 'HEAD'
+    if (/^[.]{1,2}$|[\\\u0000-\u001f]/.test(revision)) return null
+    return { owner, repo, ref: revision, dir: dir.join('/') }
+  } catch {
+    return null
+  }
 }
 
-/** 从 homepage / repository 里挖出 github owner/repo；挖不到给 null */
-function parseGithubRef(raw: string | null | undefined): GithubRef | null {
-  const s0 = asText(raw)
-  if (!s0) return null
-  const s = s0.replace(/^git\+/i, '').trim()
-
-  const short = /^github:([^/\s]+)\/([^/\s]+)$/i.exec(s)
-  if (short) return cleanRef(short[1]!, short[2]!)
-
-  const m = /github\.com[:/]+([^/\s#?]+)\/([^/\s#?]+)/i.exec(s)
-  if (!m) return null
-  return cleanRef(m[1]!, m[2]!)
+function rawReadme(ref: GithubRef, filename: string): string {
+  const parts = [ref.owner, ref.repo, ref.ref, ...ref.dir.split('/'), ...filename.split('/')]
+  return `${RAW_HOST}/${parts.filter(Boolean).map(encodeURIComponent).join('/')}`
 }
 
-/** 逐段编码（路径里的 / 要保留成分隔符） */
-function encodePath(path: string): string {
-  return path
-    .split('/')
-    .filter((p) => p.length > 0)
-    .map((p) => encodeURIComponent(p))
-    .join('/')
-}
-
-/** 把相对路径解析成 GitHub raw 的绝对地址；没有 owner/repo 或协议不支持 → null */
-function resolveImageUrl(raw: string, ref: GithubRef | null): string | null {
-  let s = raw.trim().replace(/^<|>$/g, '')
-  if (!s) return null
-  s = s.replace(/&amp;/g, '&').replace(/^\.\//, '')
-
-  if (/^data:/i.test(s)) return null
-  if (s.startsWith('//')) return `https:${s}`
-  if (/^https?:\/\//i.test(s)) return s
-  // 其它协议（mailto / ftp / app 等）不认
-  if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return null
-
-  // 到这里是相对路径：必须知道仓库才能拼成 raw 地址
-  if (!ref) return null
-  const path = s.replace(/^[./\\]+/, '')
-  const encoded = encodePath(path)
-  if (!encoded) return null
-  return `${RAW_HOST}/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/HEAD/${encoded}`
+function resolveImageUrl(raw: string, base: string | null): string | null {
+  const value = raw.trim().replace(/^<|>$/g, '').replace(/&amp;/g, '&')
+  if (!value) return null
+  try {
+    const url = new URL(value.startsWith('//') ? `https:${value}` : value, base ?? undefined)
+    if (!/^https?:$/.test(url.protocol) || url.username || url.password) return null
+    if (url.hostname === 'github.com') {
+      const match = /^\/([^/]+\/[^/]+)\/(?:blob|raw)\/(.+)$/.exec(url.pathname)
+      if (match) return `${RAW_HOST}/${match[1]}/${match[2]}${url.search}`
+    }
+    url.hash = ''
+    return url.href
+  } catch {
+    return null
+  }
 }
 
 interface RawImage {
@@ -634,14 +610,14 @@ interface ExtractedImages {
  * 万一筛完一张不剩（有的插件整份 README 只有徽章 + logo），上层会拿 fallback 继续跑，
  * 宁可展示徽章，也不要给用户一块空白。
  */
-function extractImages(readme: string, ref: GithubRef | null): ExtractedImages {
+function extractImages(readme: string, base: string | null): ExtractedImages {
   const found: RawImage[] = []
 
   const push = (urlRaw: string | null, altRaw: string | null, index: number): void => {
     if (!urlRaw) return
-    const abs = resolveImageUrl(urlRaw, ref)
+    const abs = resolveImageUrl(urlRaw, base)
     if (!abs) return
-    if (!IMAGE_EXTS.has(extOf(abs))) return
+    if (!IMAGE_EXTS.has(extOf(abs)) && !abs.startsWith('https://github.com/user-attachments/assets/')) return
     if (isBadgeUrl(abs)) return
     found.push({ url: abs, alt: tidyAlt(altRaw), index })
   }
@@ -731,7 +707,7 @@ async function loadImage(
 ): Promise<{ image: GalleryImage | null; warning: string | null }> {
   await bytesGate.acquire()
   try {
-    const got = await fetchBuffer(img.url, MAX_IMAGE_BYTES, 'image/*,*/*;q=0.8')
+    const got = await fetchBuffer(img.url, MAX_IMAGE_BYTES, 'image/*,*/*;q=0.8', IMAGE_TIMEOUT_MS)
     if (!got.ok || !got.buf) {
       if (got.miss) return { image: null, warning: `这张图 404 了，已跳过：${img.url}` }
       return { image: null, warning: `这张图没取到（${got.error ?? '未知原因'}）：${img.url}` }
@@ -758,81 +734,46 @@ async function loadImage(
   }
 }
 
-/**
- * 并发下载（闸门已限制同时在飞的数量）：候选按「截图优先」排队，凑够名额就收工。
- * 保序返回——排在前面的先返回。
- *
- * 名额比 MAX_IMAGES 多 RATIO_DROP_SLACK 张：宽高比这层筛子只有下载完、读到 IHDR 之后
- * 才判得出来（4:1 的赞助商横条就是在这里被砍的），不多收几张的话，砍掉两张就只剩六张，
- * 而队列后面的真截图明明还够。收尾时再切回 MAX_IMAGES。
- */
-async function loadAll(candidates: RawImage[], source: GalleryImage['source']): Promise<LoadedImages> {
+async function loadAll(
+  candidates: RawImage[],
+  source: GalleryImage['source'],
+  onFirst: (image: GalleryImage) => void
+): Promise<LoadedImages> {
   const warnings: string[] = []
   const queue = candidates.slice(0, MAX_IMAGE_ATTEMPTS)
   const hits: Array<{ index: number; image: GalleryImage }> = []
+  let fallback: { index: number; image: GalleryImage } | null = null
+  let filtered = 0
   let cursor = 0
 
   const worker = async (): Promise<void> => {
-    for (;;) {
-      if (hits.length >= MAX_IMAGES + RATIO_DROP_SLACK) return
-      const index = cursor
-      cursor += 1
-      const img = queue[index]
-      if (!img) return
-      const slot = await loadImage(img, source)
-      if (slot.warning) warnings.push(slot.warning)
-      if (slot.image) hits.push({ index, image: slot.image })
+    while (hits.length < MAX_IMAGES && cursor < queue.length) {
+      const index = cursor++
+      const { image, warning } = await loadImage(queue[index], source)
+      if (warning) warnings.push(warning)
+      if (!image) continue
+      const ratio = aspectRatioOf(image)
+      const side = shortSideOf(image)
+      if ((ratio !== null && (ratio < MIN_ASPECT_RATIO || ratio > MAX_ASPECT_RATIO))
+        || (side !== null && side < MIN_SHOT_SIDE)) {
+        filtered++
+        if (side !== null && side >= MIN_SHOT_SIDE && (!fallback || index < fallback.index)) {
+          fallback = { index, image }
+        }
+        continue
+      }
+      hits.push({ index, image })
+      if (hits.length === 1) onFirst(image)
     }
   }
 
   const workers = Math.min(MAX_CONCURRENT, queue.length)
   await Promise.all(Array.from({ length: workers }, () => worker()))
-
-  hits.sort((a, b) => a.index - b.index)
-
-  /* 宽高比这层：hits 里靠后的长条图砍掉，但**第一张永远保底** ——
-     有的插件只放了一张宽幅封面图（4:1 那种），砍完就是空白，那比留一张难看更糟。
-     读不到宽高的图（aspectRatioOf 返回 null）不参与判断。 */
-  const kept: Array<{ index: number; image: GalleryImage }> = []
-  let ratioDropped = 0
-  let tinyDropped = 0
-  for (const hit of hits) {
-    const ratio = aspectRatioOf(hit.image)
-    const extreme = ratio !== null && (ratio > MAX_ASPECT_RATIO || ratio < MIN_ASPECT_RATIO)
-    if (extreme && kept.length > 0) {
-      ratioDropped += 1
-      continue
-    }
-    const shortSide = shortSideOf(hit.image)
-    if (shortSide !== null && shortSide < MIN_SHOT_SIDE && kept.length > 0) {
-      tinyDropped += 1
-      continue
-    }
-    kept.push(hit)
-  }
-  if (ratioDropped > 0) {
-    warnings.push(
-      `按宽高比丢掉了 ${ratioDropped} 张横条 / 长条图（宽高比超过 ${MAX_ASPECT_RATIO}:1 或低于 ${MIN_ASPECT_RATIO}:1，多半是徽章横幅或分隔条，不是界面截图）`
-    )
-  }
-  if (tinyDropped > 0) {
-    warnings.push(
-      `按尺寸丢掉了 ${tinyDropped} 张过小的图（短边不足 ${MIN_SHOT_SIDE}px，多半是图标或 logo，不是截图）`
-    )
-  }
-
-  /* 「保底留一张」这条规则遇到「README 里通通是小图标」时会反过来伤用户：
-     留下的那一张本身就是 180x180 的 logo，放大 4 倍也只是个更大的糊块。
-     这种情况判成「这个来源没有截图」，让调用方去下一级来源找（包内 README / 目录截图）。 */
-  if (tinyDropped > 0 && kept.length === 1) {
-    const only = shortSideOf(kept[0].image)
-    if (only !== null && only < MIN_SHOT_SIDE) {
-      warnings.push('这个来源里只找到图标类小图，没有界面截图')
-      return { images: [], warnings }
-    }
-  }
-
-  return { images: kept.slice(0, MAX_IMAGES).map((h) => h.image), warnings }
+  if (!hits.length && fallback) hits.push(fallback)
+  const skipped = filtered - (hits.length === 1 && hits[0] === fallback ? 1 : 0)
+  if (skipped > 0) warnings.push(`已跳过 ${skipped} 张尺寸过小或比例过长的图片`)
+  const images = hits.sort((a, b) => a.index - b.index).slice(0, MAX_IMAGES).map(({ image }) => image)
+  return { images, warnings }
 }
 
 /* ------------------------------------------------------------------ *
@@ -845,29 +786,24 @@ interface RegistryReadme {
   error: string | null
 }
 
-async function lookupRegistryReadme(name: string): Promise<RegistryReadme> {
+async function lookupRegistryReadme(name: string, registry: string): Promise<RegistryReadme> {
   // scoped 名字里的 `/` 保留、`@` 不编码：https://registry.npmjs.org/@scope/name 是合法请求
-  const url = `${registryBase()}/${name}`
-  const res = await net.httpJson<Record<string, unknown>>(url, {
-    timeoutMs: 15000,
-    headers: { Accept: 'application/json' }
-  })
-  if (res.status === 404) return { readme: null, ref: null, error: 'npm registry 上没有这个包' }
-  if (!res.ok || !res.data) return { readme: null, ref: null, error: res.error ?? '请求 npm registry 失败' }
-
-  const data = res.data
-  const versions = asObject(data.versions)
-  const latest = asText(asObject(data['dist-tags'])?.latest)
-  const ver = latest && versions ? asObject(versions[latest]) : null
-
-  const readme = asText(data.readme) ?? asText(ver?.readme)
-  const ref =
-    parseGithubRef(repoText(ver?.repository)) ??
-    parseGithubRef(asText(ver?.homepage)) ??
-    parseGithubRef(repoText(data.repository)) ??
-    parseGithubRef(asText(data.homepage))
-
-  return { readme, ref, error: null }
+  const url = `${registry}/${name}`
+  const res = await fetchBuffer(url, 16 * 1024 * 1024, 'application/json', README_TIMEOUT_MS)
+  if (res.miss) return { readme: null, ref: null, error: 'npm registry 上没有这个包' }
+  if (!res.ok || !res.buf) return { readme: null, ref: null, error: res.error ?? '请求 npm registry 失败' }
+  try {
+    const data = asObject(JSON.parse(res.buf.toString('utf8')))
+    const latest = asText(asObject(data?.['dist-tags'])?.latest)
+    const ver = latest ? asObject(asObject(data?.versions)?.[latest]) : null
+    return {
+      readme: asText(data?.readme) ?? asText(ver?.readme),
+      ref: githubOf(ver) ?? githubOf(data),
+      error: null
+    }
+  } catch {
+    return { readme: null, ref: null, error: 'npm registry 返回的内容不是有效的 JSON' }
+  }
 }
 
 /* ------------------------------------------------------------------ *
@@ -886,7 +822,12 @@ function lookupLocalReadme(dir: string): LocalReadme {
   for (const rel of LOCAL_READMES) {
     const abs = join(dir, rel)
     try {
-      if (!existsSync(abs) || !statSync(abs).isFile()) continue
+      const file = statSync(abs, { throwIfNoEntry: false })
+      if (!file?.isFile()) continue
+      if (file.size > MAX_README_FETCH_BYTES) {
+        lastError = `包内 ${rel} 超过读取上限`
+        continue
+      }
       const text = readFileSync(abs, 'utf8')
       if (!text.trim()) {
         lastError = `包内 ${rel} 是空文件`
@@ -909,8 +850,9 @@ async function harvest(
   readme: string,
   origin: string,
   source: GalleryImage['source'],
-  ref: GithubRef | null,
-  warnings: string[]
+  base: string | null,
+  warnings: string[],
+  onImage: OnImage
 ): Promise<GalleryResult | null> {
   // 截图都在正文靠前的位置，超长 README 只解析前 512 KB，省掉无谓的正则扫描
   if (readme.length > MAX_README_BYTES) {
@@ -918,7 +860,7 @@ async function harvest(
     readme = readme.slice(0, MAX_README_BYTES)
   }
 
-  const extracted = extractImages(readme, ref)
+  const extracted = extractImages(readme, base)
   if (extracted.images.length === 0 && extracted.fallback.length === 0) return null
 
   /* 关键词筛完一张不剩 → 退回筛前那份：有的插件整份 README 只有徽章和 logo，
@@ -944,7 +886,7 @@ async function harvest(
     warnings.push(`README 里有 ${all.length} 张图，最多取「截图优先」排好后的前 ${MAX_IMAGES} 张`)
   }
 
-  const loaded = await loadAll(candidates, source)
+  const loaded = await loadAll(candidates, source, (image) => onImage({ origin, image }))
   warnings.push(...loaded.warnings)
   if (loaded.images.length === 0) return null
 
@@ -959,163 +901,137 @@ async function harvest(
   }
 }
 
-/** 三级降级的真实实现 —— 永不抛 */
-async function resolveGallery(cleanProfile: string, cleanName: string): Promise<GalleryResult> {
-  const warnings: string[] = []
-
-  /* ---- 本地包目录（第 2 级的输入，也是 package.json 的来源） ---- */
-  const profileDir = getProfileDir(cleanProfile)
-  const nodeModulesDir = join(profileDir, 'node_modules')
-  const dir = pkgDir(profileDir, cleanName)
-
-  // 包名里带 .. / 绝对路径 → 直接当「没有这个包」，别去读 profile 目录外的东西
-  if (!isInsideDir(nodeModulesDir, dir)) {
-    return fail(cleanName, '包名不合法，指向了 node_modules 目录之外')
-  }
-
-  let hasDir = false
-  try {
-    hasDir = existsSync(dir) && statSync(dir).isDirectory()
-  } catch {
-    hasDir = false
-  }
-
-  let pkgJson: Record<string, unknown> | null = null
-  if (hasDir) {
-    try {
-      const text = readFileSync(join(dir, 'package.json'), 'utf8')
-      pkgJson = asObject(JSON.parse(text) as unknown)
-    } catch {
-      pkgJson = null // 读不到不算致命：还有 registry 与 GitHub 两级
-    }
-  } else {
-    // 快速路径：包目录不存在就别再探本地文件了，直接走 registry
-    warnings.push('这个包在当前 profile 的 node_modules 里没有目录，跳过包内 README')
-  }
-
-  const localRef =
-    parseGithubRef(repoText(pkgJson?.repository)) ?? parseGithubRef(repoText(pkgJson?.homepage))
-
-  /* ---- 第 1 级：npm registry 的 readme 字段（命中率最高） ---- */
-  let registryReadme: string | null = null
-  let ref: GithubRef | null = localRef
-  /** 读到过、但没抽出可用截图的第一份 README：用它给「这个插件没有截图」提供正文与外链 */
-  let readmeText: string | null = null
-  let readmeOrigin: string | null = null
-  try {
-    const pack = await lookupRegistryReadme(cleanName)
-    if (pack.error) warnings.push(`查 npm registry 失败：${pack.error}`)
-    registryReadme = pack.readme
-    ref = localRef ?? pack.ref
-    if (registryReadme) {
-      readmeText = registryReadme
-      readmeOrigin = 'npm registry 的 readme 字段'
-      const hit = await harvest(registryReadme, 'npm registry 的 readme 字段', 'npm-readme', ref, warnings)
-      if (hit) return { ...hit, name: cleanName }
-    }
-  } catch (e) {
-    warnings.push(`查 npm registry 时出错：${shortMsg(e)}`)
-  }
-
-  /* ---- 第 2 级：包内 README ---- */
-  if (hasDir) {
-    try {
-      const local = lookupLocalReadme(dir)
-      if (local.text && local.rel) {
-        // 包内 README 比 registry 的 readme 字段更「新」，但只当兜底：没有图就别抢 origins
-        if (!readmeText) {
-          readmeText = local.text
-          readmeOrigin = `包内 ${local.rel}`
-        }
-        const hit = await harvest(local.text, `包内 ${local.rel}`, 'readme', ref, warnings)
-        if (hit) return { ...hit, name: cleanName }
-      } else if (local.error) {
-        warnings.push(local.error)
-      }
-    } catch (e) {
-      warnings.push(`读包内 README 时出错：${shortMsg(e)}`)
-    }
-  }
-
-  /* ---- 第 3 级：GitHub raw 的 README（不用 api.github.com：匿名额度已经打光） ---- */
-  if (ref) {
-    try {
-      for (const gitRef of GIT_REFS) {
-        const url = `${RAW_HOST}/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/${encodeURIComponent(gitRef)}/README.md`
-        const got = await fetchText(url)
-        if (!got.ok || !got.text) continue
-        const hit = await harvest(got.text, `GitHub raw 的 README.md（${gitRef}）`, 'readme', ref, warnings)
-        if (hit) return { ...hit, name: cleanName }
-        // 读到了 README 但里面没有可用截图 → 换 ref 也是同一份文件，直接把这份当「最接近的一段正文」
-        readmeText = got.text
-        readmeOrigin = `GitHub raw 的 README.md（${gitRef}）`
-        break
-      }
-    } catch (e) {
-      warnings.push(`读 GitHub raw 的 README 时出错：${shortMsg(e)}`)
-    }
-  } else if (!hasDir && !registryReadme) {
-    warnings.push('没能从这个包的 package.json 或 registry 元数据里推出 GitHub 仓库，跳过 GitHub 这一级')
-  }
-
-  /* ---- 三级都没抽到图：区分「README 读到了但没截图」与「连 README 都没读到」 ---- */
-  if (readmeText) {
-    warnings.push('这份 README 里没有可用的截图')
-    return {
-      ok: true,
-      name: cleanName,
-      images: [],
-      origin: readmeOrigin,
-      links: extractLinks(readmeText),
-      warnings,
-      error: null
-    }
-  }
-  const tail = warnings.slice(0, 3).join('；')
-  return fail(
-    cleanName,
-    tail
-      ? `没读到这个插件的 README（npm registry 的 readme 字段、包内 README、GitHub raw 都试过了）：${tail}`
-      : '没读到这个插件的 README（npm registry 的 readme 字段、包内 README、GitHub raw 都试过了）',
-    warnings
-  )
+function githubOf(pkg: Record<string, unknown> | null): GithubRef | null {
+  return parseGithubRef(repoText(pkg?.repository), asObject(pkg?.repository)?.directory)
+    ?? parseGithubRef(asText(pkg?.homepage))
 }
 
-/**
- * 取插件图集（README 截图，已转成 data: URL）。**永不抛异常**，永不返回 null。
- *
- * @param profile profile 名（如 desktop）
- * @param name    包名（如 dsh-pet / @liustack/modsearch）
- */
-export function pluginGallery(profile: string, name: string): Promise<GalleryResult> {
-  const cleanName = typeof name === 'string' ? name.trim() : ''
-  const cleanProfile = typeof profile === 'string' ? profile.trim() : ''
-  if (!cleanName) return Promise.resolve(fail(cleanName, '包名为空，无法解析图集'))
-
-  const key = cacheKey(cleanProfile, cleanName)
-
-  const cached = readCache(key)
-  if (cached) return Promise.resolve({ ...cached })
-
-  const going = inflight.get(key)
-  if (going) return going
-
-  const task = (async (): Promise<GalleryResult> => {
-    await resolveGate.acquire()
-    try {
-      const out = await resolveGallery(cleanProfile, cleanName)
-      remember(key, out)
-      return out
-    } catch (e) {
-      const out = fail(cleanName, `解析图集时出错：${shortMsg(e)}`)
-      remember(key, out)
-      return out
-    } finally {
-      resolveGate.release()
-      inflight.delete(key)
+async function resolveGallery(
+  profile: string,
+  name: string,
+  registry: string,
+  repository: GithubRef | null,
+  repositoryOnly: boolean,
+  onImage: OnImage
+): Promise<GalleryResult> {
+  const warnings: string[] = []
+  const tried = new Set<string>()
+  let readme: { text: string; origin: string } | undefined
+  const inspect = async (text: string, origin: string, source: GalleryImage['source'], base: string | null) => {
+    if (!text.trim()) return null
+    readme ??= { text: text.slice(0, MAX_README_BYTES), origin }
+    const hit = await harvest(text, origin, source, base, warnings, onImage)
+    return hit ? { ...hit, name } : null
+  }
+  const fromGithub = async (ref: GithubRef) => {
+    for (const filename of GITHUB_READMES) {
+      const url = rawReadme(ref, filename)
+      if (tried.has(url)) return null
+      tried.add(url)
+      const doc = await fetchText(url)
+      if (doc.ok && doc.text?.trim()) {
+        const label = ref.dir ? 'GitHub 插件 README' : 'GitHub 仓库 README'
+        return inspect(doc.text, label, 'readme', url)
+      }
+      if (doc.error) {
+        warnings.push(`读取 GitHub README 失败：${doc.error}`)
+        return null
+      }
     }
-  })()
+    return null
+  }
+  const localDir = !repositoryOnly && PACKAGE_NAME.test(name) ? getProfileDir(profile) : null
+  const localRef = localDir ? githubOf(readInstalledPkgJson(localDir, name)) : null
+  const primary = repository ?? localRef
+  if (primary && (repository || primary.dir)) {
+    const hit = await fromGithub(primary)
+    if (hit) return hit
+  }
 
-  inflight.set(key, task)
-  return task
+  const local = localDir ? lookupLocalReadme(pkgDir(localDir, name)) : null
+  if (local?.error) warnings.push(local.error)
+  if (local?.text && local.rel) {
+    const base = localRef ?? primary
+    const hit = await inspect(local.text, `包内 ${local.rel}`, 'readme', base ? rawReadme(base, local.rel) : null)
+    if (hit) return hit
+  }
+
+  const pack = localDir ? await lookupRegistryReadme(name, registry) : null
+  if (pack?.error) warnings.push(`查询 npm README 失败：${pack.error}`)
+  if (pack?.readme) {
+    const base = primary ?? pack.ref
+    const hit = await inspect(pack.readme, 'npm README', 'npm-readme', base ? rawReadme(base, 'README.md') : null)
+    if (hit) return hit
+  }
+
+  const refs = [primary, pack?.ref]
+  for (const ref of refs) {
+    if (!ref) continue
+    const hit = await fromGithub(ref)
+    if (hit) return hit
+  }
+  for (const ref of refs) {
+    if (!ref?.dir) continue
+    const hit = await fromGithub({ ...ref, dir: '' })
+    if (hit) return hit
+  }
+
+  if (readme) {
+    return {
+      ok: true, name, images: [], origin: readme.origin, links: extractLinks(readme.text), warnings, error: null
+    }
+  }
+  return fail(name, warnings[0] ?? '没有找到这个插件的 README', warnings)
+}
+
+export async function pluginGallery(
+  profile: string,
+  name: string,
+  options?: GalleryOptions,
+  onImage?: OnImage
+): Promise<GalleryResult> {
+  const cleanName = asText(name) ?? ''
+  const cleanProfile = asText(profile) ?? ''
+  const repository = parseGithubRef(asText(options?.repository))
+  const repositoryOnly = options?.repositoryOnly === true
+  if (!cleanName || (!PACKAGE_NAME.test(cleanName) && !repository)) return fail(cleanName, '没有可用的包名或仓库地址')
+  const registry = repositoryOnly ? '' : registryBase()
+  const key = JSON.stringify([repositoryOnly ? null : cleanProfile, cleanName, repository, repositoryOnly, registry])
+
+  if (!options?.force) {
+    const cached = readCache(key)
+    if (cached) return cached
+  }
+
+  let task = inflight.get(key)
+  if (!task) {
+    const load = async (): Promise<GalleryResult> => {
+      await resolveGate.acquire()
+      try {
+        const result = await resolveGallery(cleanProfile, cleanName, registry, repository, repositoryOnly, (update) => {
+          job.preview = update
+          for (const listener of job.listeners) listener(update)
+        })
+        remember(key, result)
+        return result
+      } catch (e) {
+        return fail(cleanName, `解析图集时出错：${shortMsg(e)}`)
+      } finally {
+        resolveGate.release()
+        inflight.delete(key)
+      }
+    }
+    const job: GalleryTask = { preview: null, listeners: new Set(), result: load() }
+    task = job
+    inflight.set(key, task)
+  }
+
+  if (!onImage) return task.result
+  task.listeners.add(onImage)
+  try {
+    if (task.preview) onImage(task.preview)
+    return await task.result
+  } finally {
+    task.listeners.delete(onImage)
+  }
 }

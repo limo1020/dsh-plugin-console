@@ -1021,7 +1021,13 @@ export function MarketTab({ profile }: MarketTabProps) {
             {/* 图片区：只在详情打开时才挂 PluginGallery，不会在 8000 张卡上预加载 */}
             <section className="mkt__slot" aria-label="插件截图">
               <h3 className="mkt__slot-title">截图</h3>
-              <PluginGallery profile={profile} name={pkgOf(open)} compact />
+              <PluginGallery
+                profile={profile}
+                name={pkgOf(open)}
+                repository={open.url}
+                repositoryOnly={!open.npm}
+                compact
+              />
             </section>
 
             <div className="mkt__kv">

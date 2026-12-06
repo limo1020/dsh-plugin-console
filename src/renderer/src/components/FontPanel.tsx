@@ -1,5 +1,5 @@
 import { ChevronDown } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { FontFamilyValues, FontRole, FontsReadResult, FontsWriteInput, SystemFontsResult } from '../../../shared/types'
 import { api, safeCall, toMessage } from '../api'
 import { fontStack } from '../lib/fonts'
@@ -216,10 +216,11 @@ interface FontEditorProps {
 }
 
 function FontEditor({ roles, draft, fonts, disabled, onChange, stateOf }: FontEditorProps) {
+  const title = useId()
   return (
     <div className="fp__editor">
-      <section className="fp__controls" aria-labelledby="font-controls-title">
-        <h2 id="font-controls-title" className="section-title">选择字体</h2>
+      <section className="fp__controls" aria-labelledby={title}>
+        <h2 id={title} className="section-title">选择字体</h2>
         {roles.map(({ key, label, hint }) => (
           <div className="fp__row" key={key}>
             <div className="fp__row-heading">

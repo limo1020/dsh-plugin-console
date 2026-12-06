@@ -71,8 +71,16 @@
 }
 
 .gal--compact .gal__grid {
-  grid-template-columns: repeat(auto-fill, minmax(min(104px, 100%), 1fr));
-  gap: var(--space-1);
+  grid-template-columns: repeat(auto-fill, minmax(min(154px, 100%), 1fr));
+  gap: var(--space-2);
+}
+
+.gal--compact :is(.gal__thumb, .gal__skeleton) {
+  aspect-ratio: 16 / 10;
+}
+
+.gal--compact .gal__thumb-img {
+  object-fit: contain;
 }
 
 .gal__thumb {

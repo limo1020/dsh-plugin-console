@@ -401,9 +401,14 @@ export function registerIpc(): void {
   /* ---------------- 插件图集（README 截图） ---------------- */
 
   ipcMain.handle(CH.pluginGallery, (e, profile: string, name: string, options?: GalleryOptions) => {
-    const requestId = options?.requestId
+    const requestId = typeof options?.requestId === 'string' ? options.requestId : ''
+    const sender = e.sender
     return gallery.pluginGallery(profile, name, options, requestId ? (update) => {
-      if (!e.sender.isDestroyed()) e.sender.send(EV.galleryProgress, { ...update, requestId })
+      try {
+        if (!sender.isDestroyed()) sender.send(EV.galleryProgress, { ...update, requestId })
+      } catch {
+        // 详情所在窗口可能在下载期间关闭。
+      }
     } : undefined)
   })
 

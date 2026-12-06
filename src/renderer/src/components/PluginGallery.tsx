@@ -1,8 +1,7 @@
 /**
  * PluginGallery —— 插件详情里的「图片」区：把 README 里的截图摊成缩略图网格。
  *
- * 数据：主进程 gallery.ts 已经把图片字节取好并转成 data: URL（渲染层不再联网，
- * 也不受 CSP / 防盗链影响），这里只管拉一次、分四种状态渲染。
+ * 主进程下载图片并转成 data URL。有首张截图时先显示，剩余图片按 README 顺序补齐。
  *
  * 四种状态都必须齐：
  *   加载  → 同尺寸骨架块（和缩略图同一个网格、同一个宽高比，面板不会跳动）
@@ -25,10 +24,10 @@
  * fixed inset:0 只等于「主区」，还会被 overflow 裁掉一个角，而不是整窗。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react'
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 
-import type { GalleryImage, GalleryResult } from '../../../shared/types'
+import type { GalleryImage, GalleryProgress, GalleryResult } from '../../../shared/types'
 import { api, toMessage } from '../api'
 import { useConsole } from '../lib/store'
 import '../styles/gallery.css'
@@ -38,12 +37,13 @@ export interface PluginGalleryProps {
   profile: string
   /** 包名（如 dsh-pet / @liustack/modsearch） */
   name: string
+  repository?: string
+  repositoryOnly?: boolean
   /** 紧凑模式：去掉补充说明与外链，只留网格（详情面板很窄时更清爽） */
   compact?: boolean
 }
 
-/** 骨架块数量：和常见截图数差不多，铺满两行 */
-const SKELETON_COUNT = 6
+const SKELETON_COUNT = 3
 
 /** 预览层允许的最大放大倍数 */
 const UPSCALE_MAX = 4
@@ -62,16 +62,18 @@ function upscaleCap(img: GalleryImage): CSSProperties | undefined {
   }
 }
 
-export function PluginGallery({ profile, name, compact = false }: PluginGalleryProps): ReactElement {
+export function PluginGallery({
+  profile, name, repository, repositoryOnly, compact = false
+}: PluginGalleryProps): ReactElement {
   const { actions } = useConsole()
 
   const [result, setResult] = useState<GalleryResult | null>(null)
+  const [first, setFirst] = useState<GalleryProgress | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [nonce, setNonce] = useState(0)
 
-  /** 预览层当前显示第几张；null = 没开 */
-  const [open, setOpen] = useState<number | null>(null)
+  const [open, setOpen] = useState<string | null>(null)
 
   const layerRef = useRef<HTMLDivElement | null>(null)
   const openerRef = useRef<HTMLElement | null>(null)
@@ -82,27 +84,43 @@ export function PluginGallery({ profile, name, compact = false }: PluginGalleryP
     let alive = true
     setOpen(null)
     setLoading(true)
+    setResult(null)
+    setFirst(null)
     setError(null)
+    let unsubscribe: (() => void) | undefined
     void (async () => {
       try {
-        const data = await api().pluginGallery(profile, name)
+        const bridge = api()
+        const requestId = crypto.randomUUID()
+        unsubscribe = bridge.onGalleryProgress((progress) => {
+          if (alive && progress.requestId === requestId) setFirst(progress)
+        })
+        const data = await bridge.pluginGallery(profile, name, { repository, repositoryOnly, force: nonce > 0, requestId })
         if (!alive) return
         setResult(data)
+        setFirst(null)
         setError(data.ok ? null : (data.error ?? '没读到这个插件的 README'))
       } catch (err) {
         if (!alive) return
-        setResult(null)
+        setFirst(null)
         setError(toMessage(err))
       } finally {
+        unsubscribe?.()
+        unsubscribe = undefined
         if (alive) setLoading(false)
       }
     })()
     return () => {
       alive = false
+      unsubscribe?.()
+      unsubscribe = undefined
     }
-  }, [profile, name, nonce])
+  }, [profile, name, repository, repositoryOnly, nonce])
 
-  const images: GalleryImage[] = useMemo(() => result?.images ?? [], [result])
+  const images = result?.images ?? (first ? [first.image] : [])
+  const currentIndex = images.findIndex((image) => image.url === open)
+  const current = images[currentIndex]
+  const origin = result?.origin ?? first?.origin ?? 'README'
 
   /** README 里没写 alt 就退化成「<插件名> 截图 N」 */
   const altOf = useCallback(
@@ -115,9 +133,9 @@ export function PluginGallery({ profile, name, compact = false }: PluginGalleryP
 
   /* ---------------- 预览层 ---------------- */
 
-  const openAt = useCallback((index: number, opener: HTMLElement | null): void => {
+  const openAt = useCallback((url: string, opener: HTMLElement | null): void => {
     openerRef.current = opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
-    setOpen(index)
+    setOpen(url)
   }, [])
 
   const close = useCallback((): void => {
@@ -139,20 +157,12 @@ export function PluginGallery({ profile, name, compact = false }: PluginGalleryP
     opener?.focus()
   }, [open])
 
-  const step = useCallback(
-    (delta: number): void => {
-      setOpen((i) => {
-        if (i === null) return i
-        const total = images.length
-        if (total === 0) return i
-        return (i + delta + total) % total
-      })
-    },
-    [images.length]
-  )
+  const step = (delta: number): void => {
+    if (currentIndex < 0 || images.length < 2) return
+    setOpen(images[(currentIndex + delta + images.length) % images.length].url)
+  }
 
-  const onLayerKeyDown = useCallback(
-    (e: React.KeyboardEvent<HTMLDivElement>): void => {
+  const onLayerKeyDown = (e: React.KeyboardEvent<HTMLDivElement>): void => {
       // 这里按下的键全部拦在自己手里：Esc 只关预览层，别让 App 的全局 Esc 顺手把详情面板也关掉
       if (e.key === 'Escape') {
         e.preventDefault()
@@ -173,6 +183,7 @@ export function PluginGallery({ profile, name, compact = false }: PluginGalleryP
         return
       }
       if (e.key !== 'Tab') return
+      e.stopPropagation()
 
       // 焦点锁在预览层里，别跑到后面的详情面板上
       const layer = layerRef.current
@@ -191,38 +202,34 @@ export function PluginGallery({ profile, name, compact = false }: PluginGalleryP
         e.preventDefault()
         first.focus()
       }
-    },
-    [close, step]
-  )
+  }
 
   /* ---------------- 状态判定 ---------------- */
 
   const failed = !loading && error !== null
   const empty = !loading && error === null && images.length === 0
-  const current = open !== null ? (images[open] ?? null) : null
+  const retry = () => setNonce((n) => n + 1)
   const warnings = (result?.warnings ?? []).filter((w) => !/没有可用的截图/.test(w))
 
   /* ---------------- 渲染 ---------------- */
 
   return (
     <div className={`gal${compact ? ' gal--compact' : ''}`}>
-      <div className="gal__bar">
+      <div className="gal__bar" role="status">
         <span className="gal__meta">
-          {loading
-            ? '正在从 README 里找截图…'
+          {images.length
+            ? `${images.length} 张截图，来自 ${origin}${loading ? ' · 正在加载更多…' : ''}`
+            : loading
+              ? '正在查找截图…'
             : failed
               ? '没读到这个插件的 README'
-              : empty
-                ? '这个插件的 README 里没有截图'
-                : `${images.length} 张截图，来自 ${result?.origin ?? 'README'}`}
+              : '这个插件的 README 里没有截图'}
         </span>
-        {loading ? null : (
+        {loading || failed ? null : (
           <button
             type="button"
             className="btn btn--sm btn--ghost"
-            onClick={() => {
-              setNonce((n) => n + 1)
-            }}
+            onClick={retry}
             title="重新去 README 里找一遍截图"
           >
             重试
@@ -230,18 +237,7 @@ export function PluginGallery({ profile, name, compact = false }: PluginGalleryP
         )}
       </div>
 
-      {loading ? (
-        <>
-          <span className="gal__sr" role="status">
-            正在从 README 里找截图…
-          </span>
-          <div className="gal__grid" aria-hidden="true">
-            {Array.from({ length: SKELETON_COUNT }, (_, i) => (
-              <span className="gal__skeleton" key={i} />
-            ))}
-          </div>
-        </>
-      ) : failed ? (
+      {failed ? (
         <div className="gal__error" role="alert">
           <span className="gal__error-text">{error}</span>
           <span className="gal__error-hint">
@@ -250,18 +246,12 @@ export function PluginGallery({ profile, name, compact = false }: PluginGalleryP
           <button
             type="button"
             className="btn btn--sm"
-            onClick={() => {
-              setNonce((n) => n + 1)
-            }}
+            onClick={retry}
           >
             重试
           </button>
         </div>
-      ) : empty ? (
-        <p className="gal__note">
-          这个插件的 README 里没有截图。这是正常情况，不是出错。点「重试」可以重新找一遍。
-        </p>
-      ) : (
+      ) : empty ? null : (
         <>
           <div className="gal__grid" role="group" aria-label={`${name} 的截图`}>
             {images.map((img, i) => (
@@ -269,17 +259,18 @@ export function PluginGallery({ profile, name, compact = false }: PluginGalleryP
                 type="button"
                 className="gal__thumb"
                 key={img.url}
-                onClick={(e) => openAt(i, e.currentTarget)}
+                onClick={(e) => openAt(img.url, e.currentTarget)}
                 aria-label={`放大查看：${altOf(img, i)}`}
                 title={`放大查看：${altOf(img, i)}`}
               >
-                <img className="gal__thumb-img" src={img.dataUrl} alt={altOf(img, i)} draggable={false} />
+                <img className="gal__thumb-img" src={img.dataUrl} alt={altOf(img, i)} decoding="async" draggable={false} />
                 {img.width && img.height ? <span className="gal__thumb-size">{`${img.width}×${img.height}`}</span> : null}
               </button>
             ))}
+            {loading ? Array.from({ length: Math.max(0, SKELETON_COUNT - images.length) }, (_, i) => (
+              <span className="gal__skeleton" key={i} aria-hidden="true" />
+            )) : null}
           </div>
-
-          {!compact ? <span className="gal__hint">点缩略图整窗放大查看，放大后按 Esc 关闭。</span> : null}
 
           {!compact && warnings.length > 0 ? (
             <ul className="gal__warns">
@@ -312,7 +303,7 @@ export function PluginGallery({ profile, name, compact = false }: PluginGalleryP
         </>
       )}
 
-      {current && open !== null
+      {current
         ? createPortal(
             <div
               className="gal-preview"
@@ -328,7 +319,7 @@ export function PluginGallery({ profile, name, compact = false }: PluginGalleryP
             >
               <div className="gal-preview__box">
                 <div className="gal-preview__head">
-                  <span className="gal-preview__counter">{`第 ${open + 1} / ${images.length} 张`}</span>
+                  <span className="gal-preview__counter">{`第 ${currentIndex + 1} / ${images.length} 张`}</span>
                   <span className="gal-preview__spacer" aria-hidden="true" />
                   <button
                     type="button"
@@ -353,7 +344,7 @@ export function PluginGallery({ profile, name, compact = false }: PluginGalleryP
                   <img
                     className="gal-preview__img"
                     src={current.dataUrl}
-                    alt={altOf(current, open)}
+                    alt={altOf(current, currentIndex)}
                     draggable={false}
                     /*
                       旧写法是 max-width/height:100%（绝不放大），窗口里那张 180x180 的
