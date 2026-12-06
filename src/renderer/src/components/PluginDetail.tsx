@@ -45,6 +45,7 @@ export function PluginDetail() {
   const { state, actions } = useConsole()
   /** 版本面板是否展开：换版本 / 降级 / 钉回旧版都从这里走 */
   const [pickOpen, setPickOpen] = useState(false)
+  const [galleryVisited, setGalleryVisited] = useState(false)
   const rec: PluginRecord | null =
     state.plugins.find((p) => p.id === state.selectedId) ?? null
 
@@ -81,6 +82,13 @@ export function PluginDetail() {
       </div>
 
       <div className="detail__body">
+        {rec.brokenLink ? (
+          <div className="detail__section">
+            <h3>本地链接失效</h3>
+            <p className="detail__desc">原目录已移动，或缺少有效的 package.json。</p>
+            <Row k="原目录"><span className="mono selectable">{rec.brokenLink}</span></Row>
+          </div>
+        ) : null}
         <div className="detail__section">
           <h3>版本</h3>
           <div className="detail__version mono">
@@ -209,9 +217,11 @@ export function PluginDetail() {
             </div>
           ) : null}
         </details>
-        <details className="detail__section">
+        <details className="detail__section" onToggle={(event) => {
+          if (event.currentTarget.open) setGalleryVisited(true)
+        }}>
           <summary><h3>图片</h3><ChevronDown size={15} /></summary>
-          <PluginGallery profile={rec.profile} name={rec.name} />
+          {galleryVisited ? <PluginGallery profile={rec.profile} name={rec.name} /> : null}
         </details>
       </div>
 
@@ -262,9 +272,9 @@ export function PluginDetail() {
             type="button"
             className="btn btn--sm btn--primary detail__action--stack"
             onClick={() => void actions.reinstall(rec)}
-            disabled={busy}
+            disabled={busy || !rec.spec}
           >
-            重新安装
+            {rec.brokenLink ? '重新链接' : '重新安装'}
           </button>
         ) : rec.disabled && !updatable ? (
           <button
@@ -308,7 +318,7 @@ export function PluginDetail() {
           className="icon-btn detail__remove"
           onClick={() => void actions.uninstall(rec)}
           disabled={busy || !rec.removable}
-          title={rec.removable ? '卸载插件' : '不可卸载（内置或被依赖）'}
+          title={rec.removable ? '卸载插件' : '官方内置插件'}
           aria-label="卸载"
         >
           <Trash2 size={16} />

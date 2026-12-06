@@ -429,10 +429,11 @@ function CardIcon({ entry, size }: { entry: MarketEntry; size: number }) {
   }, [])
 
   return (
-    <span ref={ref}>
+    <span ref={ref} className="mkt__icon-slot">
+      <Monogram pkg={pkg} size={size} />
       {src ? <img key={src} className="mkt__icon mkt__icon--img" src={src} width={size} height={size}
-        alt="" draggable={false} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={onFailed} /> :
-        <Monogram pkg={pkg} size={size} />}
+        alt="" draggable={false} loading="lazy" decoding="async" referrerPolicy="no-referrer"
+        onLoad={(event) => { event.currentTarget.dataset.loaded = 'true' }} onError={onFailed} /> : null}
     </span>
   )
 }
@@ -539,7 +540,6 @@ export function MarketTab({ profile }: MarketTabProps) {
 
   /** 过滤 + 排序后剩下多少条（下面虚拟滚动就按这个数撑高度） */
   const count = filtered.length
-  /** 宫格出现在 DOM 里之后才量得到列数/行高（首屏先渲染的是「正在拉目录…」那一段） */
   const hasGrid = count > 0
 
   /**

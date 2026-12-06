@@ -5,9 +5,11 @@ import { hasUpdateError, useConsole } from '../lib/store'
 import { PluginIcon } from './PluginIcon'
 
 export function pluginStatus(rec: PluginRecord): { label: string; tone: string } {
+  if (rec.brokenLink) return { label: '链接失效', tone: 'warn' }
   if (!rec.installed) return { label: '未安装', tone: 'warn' }
   if (rec.updateAvailable) return { label: '可更新', tone: 'accent' }
   if (hasUpdateError(rec)) return { label: '检查失败', tone: 'danger' }
+  if (rec.disabledInPatch) return { label: '补丁已停用', tone: 'muted' }
   if (rec.disabled) return { label: '已停用', tone: 'muted' }
   if (rec.inBundles) return { label: '已纳入', tone: 'ok' }
   return { label: '未纳入', tone: 'muted' }
@@ -20,7 +22,7 @@ export function PluginRow({ rec, selected, picked, onTogglePick }: {
   onTogglePick: (name: string) => void
 }) {
   const { actions } = useConsole()
-  const pickable = rec.installed && rec.removable
+  const pickable = rec.removable
   const description = pluginDesc(rec)
   const source = describeSource(rec.sourceKind)
   const status = pluginStatus(rec)
@@ -49,7 +51,7 @@ export function PluginRow({ rec, selected, picked, onTogglePick }: {
         {rec.updateAvailable ? <span className="prow__latest truncate" title={rec.latestVersion ?? undefined}>→ {rec.latestVersion}</span> : null}
       </div>
       <div role="cell" className="prow__status">
-        <span className={`row-status row-status--${status.tone}`} title={rec.updateError ?? status.label}>{status.label}</span>
+        <span className={`row-status row-status--${status.tone}`} title={rec.brokenLink ?? rec.updateError ?? status.label}>{status.label}</span>
       </div>
     </div>
   )

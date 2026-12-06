@@ -34,29 +34,3 @@
   overflow: hidden;
   border: 1px solid var(--border-soft, #1a1f28);
 }
-
-/* 加载中：比 monogram 再暗一点，轻微呼吸 */
-.picon-ph--loading {
-  background: var(--bg-2, #161a23);
-  border-color: var(--border, #232935);
-  color: transparent;
-  animation: picon-breathe 1.4s var(--ease-in-out, ease-in-out) infinite;
-}
-
-@keyframes picon-breathe {
-  0%,
-  100% {
-    opacity: 0.4;
-  }
-  50% {
-    opacity: 0.82;
-  }
-}
-
-/* 无障碍：降低动效时彻底关掉呼吸 */
-@media (prefers-reduced-motion: reduce) {
-  .picon-ph--loading {
-    animation: none;
-    opacity: 0.55;
-  }
-}

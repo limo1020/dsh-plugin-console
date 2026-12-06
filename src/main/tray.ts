@@ -207,7 +207,7 @@ export function createTray(win: BrowserWindow): void {
     return
   }
 
-  const iconPath = assetPath('tray.ico')
+  const iconPath = assetPath('icon.ico')
   if (!existsSync(iconPath)) {
     console.warn('[托盘] 找不到托盘图标，已跳过托盘创建：', iconPath)
     return

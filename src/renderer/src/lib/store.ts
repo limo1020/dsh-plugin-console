@@ -726,7 +726,7 @@ export function countFilters(plugins: PluginRecord[], showBuiltinLayer: boolean)
   return {
     all: listed.length,
     updatable: listed.filter((p) => p.updateAvailable).length,
-    disabled: listed.filter((p) => p.disabled).length,
+    disabled: listed.filter((p) => p.disabled || p.disabledInPatch).length,
     thirdparty: plugins.filter((p) => !p.builtin).length,
     builtin: plugins.filter((p) => p.builtin).length
   }
@@ -745,7 +745,7 @@ function matchFilter(rec: PluginRecord, filter: FilterKey): boolean {
     case 'updatable':
       return rec.updateAvailable
     case 'disabled':
-      return rec.disabled
+      return rec.disabled || rec.disabledInPatch
     case 'thirdparty':
       return !rec.builtin
     case 'builtin':
@@ -1419,7 +1419,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   /** 批量操作确认弹窗的名单（列全量，弹窗自己滚动） */
   const batchBullets = (list: PluginRecord[]): string[] =>
     list.map((p) => {
-      const state = p.disabled ? '已停用' : p.inBundles ? '加载中' : '未加载'
+      const state = p.brokenLink ? '链接失效' : !p.installed ? '未安装' : p.disabled ? '已停用' : p.inBundles ? '已纳入' : '未纳入'
       return `${p.name}${p.version ? ` ${p.version}` : ''}（${state}${p.builtin ? '，官方内置' : ''}）`
     })
 
@@ -1462,7 +1462,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     if (!picked) return
     const { profile, list } = picked
     /* 只对「正在加载层里」的有意义：已经停用的再停一次是空操作 */
-    const targets = list.filter((p) => !p.disabled)
+    const targets = list.filter((p) => p.installed && !p.disabled)
     if (targets.length === 0) {
       toast('info', '勾选的插件都已经是停用状态')
       return
@@ -1481,7 +1481,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     const picked = pickedRecords()
     if (!picked) return
     const { profile, list } = picked
-    const targets = list.filter((p) => p.disabled)
+    const targets = list.filter((p) => p.installed && p.disabled)
     if (targets.length === 0) {
       toast('info', '勾选的插件没有处于停用状态')
       return
@@ -1500,7 +1500,6 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     const picked = pickedRecords()
     if (!picked) return
     const { profile, list } = picked
-    /* 勾选池本身已经按「已装 + 可卸载」过滤，这里只挡漏网的不可卸载条目 */
     const targets = list.filter((p) => p.removable)
     if (targets.length === 0) {
       toast('info', '勾选的插件都不可卸载（官方内置或被依赖）')
@@ -1563,16 +1562,37 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
 
   const reinstall = useCallback(
     async (rec: PluginRecord) => {
+      if (runningOp.current) return
+      let source = rec.spec
+      const label = rec.brokenLink ? '重新链接' : '重新安装'
+      if (rec.brokenLink) {
+        try {
+          const replacement = await api().pickDirectory(`选择 ${rec.name} 的源码目录`, rec.brokenLink)
+          if (!replacement) return
+          source = `link:${replacement}`
+        } catch (error) {
+          toast('error', '无法选择插件目录', error instanceof Error ? error.message : String(error))
+          return
+        }
+      }
       const ok = await askConfirm({
-        title: `重新安装 ${rec.name}`,
-        message: `用原始 spec 重新装一遍：${rec.spec}`,
-        bullets: ['适用于 node_modules 被删掉 / 安装损坏的情况', '会覆盖当前已安装的同名包'],
-        confirmLabel: '重新安装'
+        title: `${label} ${rec.name}？`,
+        message: rec.brokenLink ? '更新源码目录，重启 DSH 后生效。' : '重新安装到当前配置，重启 DSH 后生效。',
+        kv: [
+          { key: '配置', value: rec.profile },
+          { key: '来源', value: source, mono: true }
+        ],
+        confirmLabel: label
       })
       if (!ok) return
-      await runOp({ kind: 'install', profile: rec.profile, spec: rec.spec }, `重新安装 ${rec.name}`)
+      await runOp({
+        kind: 'install',
+        profile: rec.profile,
+        spec: source,
+        expectedName: rec.brokenLink ? rec.name : undefined
+      }, `${label} ${rec.name}`)
     },
-    [askConfirm, runOp]
+    [askConfirm, runOp, toast]
   )
 
   const installSpec = useCallback(

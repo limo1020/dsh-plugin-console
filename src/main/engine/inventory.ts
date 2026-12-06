@@ -16,7 +16,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type { PluginRecord, ProfileSummary, SourceKind } from '../../shared/types'
-import { classifySpec, specVersionOf } from './spec'
+import { classifySpec, resolveLinkDirectory, specVersionOf } from './spec'
 import { getDshHome, getProfileDir } from './env'
 import { readConsoleState } from './state'
 import { readPatchDisabledIds } from './patch'
@@ -32,8 +32,7 @@ function isPlainObject(v: unknown): v is Record<string, any> {
 
 function readJsonFile(path: string): Record<string, any> | null {
   try {
-    if (!existsSync(path)) return null
-    const text = readFileSync(path, 'utf8')
+    const text = readFileSync(path, 'utf8').replace(/^\uFEFF/, '')
     if (!text.trim()) return null
     const parsed = JSON.parse(text)
     return isPlainObject(parsed) ? parsed : null
@@ -103,12 +102,11 @@ export function isInstalledPkg(profileDir: string, name: string): boolean {
 
 /** 读已装包的 package.json（不存在 / 解析失败 → null） */
 export function readInstalledPkgJson(profileDir: string, name: string): Record<string, any> | null {
-  try {
-    if (!name) return null
-    return readJsonFile(join(pkgDir(profileDir, name), 'package.json'))
-  } catch {
-    return null
-  }
+  return name ? readPackageJson(pkgDir(profileDir, name)) : null
+}
+
+export function readPackageJson(dir: string): Record<string, any> | null {
+  return readJsonFile(join(dir, 'package.json'))
 }
 
 /** 同步读 <profileDir>/package.json（UI 也能直接拿去用） */
@@ -271,9 +269,12 @@ function buildRecord(args: {
 }): PluginRecord {
   const { profile, profileDir, name, spec, bundles, disabledMap, patchIds, deep } = args
 
-  const installed = isInstalledPkg(profileDir, name)
-  const pkg = installed ? readInstalledPkgJson(profileDir, name) : null
   const dir = pkgDir(profileDir, name)
+  const sourceKind = safeClassify(spec)
+  const pkg = readPackageJson(dir)
+  const installed = sourceKind === 'link' ? Boolean(asStringOrNull(pkg?.name)) : Boolean(pkg) || isInstalledPkg(profileDir, name)
+  const sourceDir = !installed && sourceKind === 'link' ? resolveLinkDirectory(profileDir, spec) : null
+  const brokenLink = sourceDir && !asStringOrNull(readPackageJson(sourceDir)?.name) ? sourceDir : undefined
   const bundleIndex = bundleIndexOf(bundles, name)
   const inBundles = bundleIndex !== null
   const builtin = name.startsWith('@deepseek-ai/')
@@ -317,7 +318,8 @@ function buildRecord(args: {
     profile,
     name,
     spec,
-    sourceKind: spec === '' ? 'unknown' : safeClassify(spec),
+    sourceKind,
+    brokenLink,
 
     installed,
     version: asStringOrNull(pkg?.version),
@@ -346,7 +348,7 @@ function buildRecord(args: {
     disabled,
     disabledInPatch: patchDisables(patchIds, name),
     builtin,
-    removable: installed && !builtin,
+    removable: !builtin,
 
     depsCount: isPlainObject(pkg?.dependencies) ? Object.keys(pkg?.dependencies as object).length : 0,
     sizeBytes,

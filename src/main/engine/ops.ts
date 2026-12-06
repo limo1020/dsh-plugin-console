@@ -9,7 +9,7 @@
  *   四、每个分支都必须给出 changes[]，UI 靠它渲染 diff。
  */
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, unlinkSync } from 'node:fs'
 import path from 'node:path'
 
 import type {
@@ -39,7 +39,7 @@ import * as manifest from './manifest'
 import { compareVersions } from './updates'
 import { latestGitTag } from './remote'
 import { ensureHealthy } from './nethealth'
-import { addBundle, backupProfilePkg, bundleIndexOf, getBundles, readProfilePkg, removeBundle } from './bundles'
+import { addBundle, backupProfilePkg, bundleIndexOf, getBundles, hasDependency, readProfilePkg, removeBundle } from './bundles'
 
 /* ------------------------------------------------------------------ *
  * 类型 / 常量
@@ -249,7 +249,7 @@ function chunkToLines(onLine: (line: string, channel: 'stdout' | 'stderr') => vo
 async function runPnpmOp(ctx: Ctx, hooks: OpHooks | undefined, args: string[], timeoutMs?: number): Promise<RunOutcome> {
   progressPhase(ctx, hooks, 'installing')
   const argv = pnpmArgv(args)
-  const health = await ensureHealthy(`pnpm ${args[0]}`)
+  const health = await ensureHealthy(`pnpm ${args[0]}`, args[0] !== 'remove')
   const proxy = health.mode === 'direct-fallback' ? null : health.configuredProxy
   logSystem(ctx, hooks, `网络路由：${proxy ? '代理' : health.mode === 'direct-fallback' ? '回退直连' : '直连'}`)
   const installRoot = (() => {
@@ -659,7 +659,7 @@ function errorSummary(log: string): string {
 function toSnapshot(records: PluginRecord[]): Map<string, string | null> {
   const map = new Map<string, string | null>()
   for (const r of records) {
-    if (r && typeof r.name === 'string' && r.name !== '') map.set(r.name, r.version ?? null)
+    if (r.installed) map.set(r.name, r.version)
   }
   return map
 }
@@ -851,23 +851,15 @@ export async function installPreview(profile: string, input: string): Promise<In
 
   /* link：本地开发目录 */
   if (parsed.kind === 'link') {
-    try {
-      const target = (parsed.normalized ?? parsed.raw).replace(/^link:/, '')
-      if (target && existsSync(target)) {
-        const pkg = readLinkPkg(target)
-        const name = typeof pkg?.name === 'string' ? pkg.name : null
-        resolvedName = name ?? resolvedName
-        resolvedVersion = typeof pkg?.version === 'string' ? pkg.version : null
-        resolvedDescription = typeof pkg?.description === 'string' ? pkg.description : null
-        isDshPlugin = declaresBundle(pkg)
-        if (name) warnings.push(`本地开发目录已存在，将软链 ${name} 到 profile`)
-        else warnings.push('这个目录没有可读的 package.json（缺 name），安装后可能无法加载')
-      } else if (target) {
-        warnings.push(`本地目录不存在：${target}`)
-      }
-    } catch {
-      /* 忽略 */
+    const directory = spec.resolveLinkDirectory(profileDir, parsed.normalized ?? parsed.raw)
+    const pkg = directory ? inventory.readPackageJson(directory) : null
+    if (!pkg || typeof pkg.name !== 'string' || !pkg.name.trim()) {
+      return emptyPreview(profile, parsed, `请选择包含有效 package.json 的插件目录（当前 ${directory ?? '空路径'}）`)
     }
+    resolvedName = pkg.name
+    resolvedVersion = typeof pkg.version === 'string' ? pkg.version : null
+    resolvedDescription = typeof pkg.description === 'string' ? pkg.description : null
+    isDshPlugin = declaresBundle(pkg)
   }
 
   /* 已装过？ */
@@ -940,16 +932,6 @@ export async function installPreview(profile: string, input: string): Promise<In
     warnings: dedup,
     profile,
     error: null
-  }
-}
-
-function readLinkPkg(dir: string): any | null {
-  try {
-    const file = path.join(dir, 'package.json')
-    if (!existsSync(file)) return null
-    return JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
-  } catch {
-    return null
   }
 }
 
@@ -1125,6 +1107,19 @@ async function opInstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest): 
     return fail(ctx, hooks, parsed?.error ? `无法解析来源：${parsed.error}` : '无法解析来源，检查一下包名 / 仓库地址')
   }
 
+  let expected = parsed.packageName
+  if (parsed.kind === 'link') {
+    const directory = spec.resolveLinkDirectory(ctx.profileDir, parsed.normalized)
+    const pkg = directory ? inventory.readPackageJson(directory) : null
+    if (!pkg || typeof pkg.name !== 'string' || !pkg.name.trim()) {
+      return fail(ctx, hooks, `请选择包含有效 package.json 的插件目录（当前 ${directory ?? '空路径'}）`)
+    }
+    expected = pkg.name
+  }
+  if (req.expectedName && (parsed.kind !== 'link' || expected !== req.expectedName)) {
+    return fail(ctx, hooks, `请选择 ${req.expectedName} 的源码目录。当前包名为 ${expected ?? '未知'}。`)
+  }
+
   /* 2. 备份 package.json */
   const backup = backupProfilePkg(ctx.profileDir)
   logSystem(ctx, hooks, backup ? `已备份 package.json → ${backup}` : 'package.json 不存在，跳过备份')
@@ -1142,6 +1137,7 @@ async function opInstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest): 
    * 两处都能表达版本时，迟早出现「界面选 0.3.8、实际装 latest」这种哑火。 */
   logSystem(ctx, hooks, `开始安装：${parsed.normalized}`)
   const run = await runPnpmAddish(ctx, hooks, ['add', parsed.normalized])
+  progressPhase(ctx, hooks, 'verifying')
 
   /* 5. 失败 → 先看磁盘再下结论 */
   if (run.code !== 0) {
@@ -1152,7 +1148,6 @@ async function opInstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest): 
      */
     ctx.cached = null
     const afterFail = toSnapshot(await safeList(ctx.profile, ctx, hooks))
-    const expected = parsed.packageName ?? null
     const landed =
       (expected && installedOnDisk(ctx.profileDir, expected).present ? expected : null) ??
       [...afterFail.keys()].find((n) => !before.has(n)) ??
@@ -1177,6 +1172,9 @@ async function opInstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest): 
   /* 6. after 快照 + diff */
   ctx.cached = null
   const after = toSnapshot(await safeList(ctx.profile, ctx, hooks))
+  if (req.expectedName && !after.has(req.expectedName)) {
+    return fail(ctx, hooks, `依赖处理完毕，但未在磁盘找到 ${req.expectedName}。请查看本次日志。`, run.code)
+  }
   const added: string[] = []
   /** 本来就在、但这回换了版本的（降级 / 换版本都落这里）——摘要文案要能说出「换成了什么」 */
   const swapped: { name: string; from: string | null; to: string | null }[] = []
@@ -1315,6 +1313,20 @@ function installedOnDisk(profileDir: string, name: string): { present: boolean; 
  * uninstall
  * ------------------------------------------------------------------ */
 
+function removeBrokenLink(profileDir: string, name: string, target: string): boolean {
+  const packageName = spec.parseSpec(name)
+  if (packageName.kind !== 'npm' || packageName.packageName !== name || packageName.normalized !== name) return false
+  const entry = inventory.pkgDir(profileDir, name)
+  if (!lstatSync(entry, { throwIfNoEntry: false })?.isSymbolicLink()) return false
+
+  const parent = path.dirname(entry)
+  const expectedParent = path.join(realpathSync(profileDir), 'node_modules', path.dirname(name))
+  if (path.relative(expectedParent, realpathSync(parent))) return false
+  if (path.relative(target, path.resolve(parent, readlinkSync(entry)))) return false
+  unlinkSync(entry)
+  return true
+}
+
 async function opUninstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest): Promise<OpResult> {
   const targets = Array.isArray(req.targets) ? req.targets.filter((t) => typeof t === 'string' && t !== '') : []
   if (targets.length === 0) return fail(ctx, hooks, '没有指定要卸载的包')
@@ -1323,7 +1335,7 @@ async function opUninstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest)
   logSystem(ctx, hooks, backup ? `已备份 package.json → ${backup}` : 'package.json 不存在，跳过备份')
   ensurePnpmBaseline(ctx, hooks)
 
-  const before = toSnapshot(await safeList(ctx.profile, ctx, hooks))
+  const before = await safeList(ctx.profile, ctx, hooks)
   const bundlesBefore = bundlesSnapshot(ctx.profileDir)
   let failedCount = 0
   let removedCount = 0
@@ -1337,23 +1349,44 @@ async function opUninstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest)
     }
 
     logSystem(ctx, hooks, `开始卸载：${name}`)
-    const run = await runPnpmOp(ctx, hooks, ['remove', name])
-    if (run.official) sawOfficial = true
-    if (run.code !== 0) {
-      failedCount += 1
-      const detail = run.timedOut ? '卸载超时，已终止' : errorSummary(run.log)
-      logSystem(ctx, hooks, `卸载失败：${name} —— ${detail}`)
+    const dependency = hasDependency(ctx.profileDir, name)
+    let official = false
+    if (dependency) {
+      const run = await runPnpmOp(ctx, hooks, ['remove', name])
+      official = run.official
+      if (official) sawOfficial = true
+      if (hasDependency(ctx.profileDir, name)) {
+        failedCount += 1
+        const detail = run.code === 0
+          ? '操作结束后依赖声明仍存在'
+          : run.timedOut ? '卸载超时，已终止' : errorSummary(run.log)
+        logSystem(ctx, hooks, `卸载失败：${name} —— ${detail}`)
+        continue
+      }
+      if (run.code !== 0) logSystem(ctx, hooks, `${name} 的依赖声明已移除（命令退出码 ${String(run.code)}）`)
+    } else if (bundleIndexOf(ctx.profileDir, name) < 0) {
       continue
     }
 
-    removedCount += 1
-    addChange(ctx, { name, from: before.get(name) ?? null, to: null, action: 'removed' })
-
     /* 官方通道的 reconcile() 已经把它从加载列表摘掉了，不要再动一次 */
-    if (!run.official) {
-      const okRemove = removeBundle(ctx.profileDir, name)
-      if (!okRemove) logSystem(ctx, hooks, `${name} 已从 dependencies 移除，但加载列表清理失败`)
-      else addChange(ctx, { name, from: null, to: null, action: 'unbundled' })
+    if (!official && bundleIndexOf(ctx.profileDir, name) >= 0) {
+      if (!removeBundle(ctx.profileDir, name)) {
+        failedCount += 1
+        logSystem(ctx, hooks, `无法从加载列表移除 ${name}，请检查配置文件权限`)
+        continue
+      }
+      addChange(ctx, { name, from: null, to: null, action: 'unbundled' })
+    }
+    removedCount += 1
+    const record = findRecord(before, name)
+    addChange(ctx, { name, from: record?.version ?? null, to: null, action: 'removed' })
+
+    try {
+      if (record?.brokenLink && removeBrokenLink(ctx.profileDir, name, record.brokenLink)) {
+        logSystem(ctx, hooks, `已清理 ${name} 残留的本地链接`)
+      }
+    } catch (err) {
+      logSystem(ctx, hooks, `已移除 ${name} 的安装记录，但残留链接清理失败：${err instanceof Error ? err.message : String(err)}`)
     }
 
     try {

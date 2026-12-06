@@ -105,6 +105,8 @@ export interface PluginRecord {
   /** dependencies 里写的原始 spec */
   spec: string
   sourceKind: SourceKind
+  /** 原本地源码路径，目标或 package.json 已丢失。 */
+  brokenLink?: string
 
   /** node_modules 里是否真的存在 */
   installed: boolean
@@ -152,7 +154,7 @@ export interface PluginRecord {
   disabledInPatch: boolean
   /** 随 runtime 发布的官方包（@deepseek-ai/*）—— 默认受保护，不允许卸载 */
   builtin: boolean
-  /** 是否可卸载（builtin / 被别的包依赖时会提示） */
+  /** 当前配置可移除的条目 */
   removable: boolean
 
   /** 该包自己的 dependencies 数量 */
@@ -315,6 +317,8 @@ export interface OpRequest {
   specs?: Record<string, string>
   /** install 时的 spec（原始输入或已归一化 spec） */
   spec?: string
+  /** 修复失效链接时，所选目录需包含同名包。 */
+  expectedName?: string
 }
 
 export interface OpLogLine {

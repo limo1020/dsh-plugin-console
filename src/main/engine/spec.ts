@@ -9,6 +9,7 @@
  * 约定：normalized 只保证「pnpm add 能吃掉」，不做正确性兜底；reason 用中文人话说明判定。
  */
 
+import { resolve } from 'node:path'
 import type { ParsedSpec, SourceKind } from '../../shared/types'
 
 /* ------------------------------------------------------------------ *
@@ -30,6 +31,11 @@ const DIST_TAG = /^(latest|next|beta|alpha|canary|stable|rc)$/i
 
 function norm(input: unknown): string {
   return typeof input === 'string' ? input.trim() : ''
+}
+
+export function resolveLinkDirectory(profileDir: string, value: string): string | null {
+  const target = norm(value).replace(/^link:/i, '').trim()
+  return target ? resolve(profileDir, target) : null
 }
 
 /** 去掉 query / hash，再判断是不是 tarball 直链 */
@@ -322,7 +328,7 @@ export function parseSpec(input: string): ParsedSpec {
       raw,
       ok: true,
       kind: 'link',
-      normalized: s,
+      normalized: `link:${target}`,
       reason: `识别为本地目录 link：${target}（node_modules 里是指向该目录的软链，改代码立即生效）`
     })
   }

@@ -13,10 +13,10 @@ function aliases(name: string): string[] {
   return [exact, subpath, subpath.split('/').at(-1) ?? subpath]
 }
 
-export async function annotateDescriptions<T extends { name: string; descZh: string | null }>(
+export async function annotateDescriptions<T extends { name: string; descZh: string | null; brokenLink?: string }>(
   rows: T[]
 ): Promise<T[]> {
-  if (!rows.some(({ descZh }) => descZh === null)) return rows
+  if (!rows.some(({ descZh, brokenLink }) => descZh === null && !brokenLink)) return rows
   const catalog = await localCatalog()
   if (!catalog) return rows
   const entries = catalog.plugins
@@ -33,7 +33,7 @@ export async function annotateDescriptions<T extends { name: string; descZh: str
   }
   const { descriptions } = memo
   for (const row of rows) {
-    if (row.descZh !== null) continue
+    if (row.descZh !== null || row.brokenLink) continue
     for (const key of aliases(row.name)) {
       const text = descriptions.get(key)
       if (text) {

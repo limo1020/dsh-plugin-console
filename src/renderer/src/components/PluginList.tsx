@@ -15,7 +15,7 @@ export function PluginList() {
     !['link', 'file', 'workspace'].includes(plugin.sourceKind))
   const busy = state.op !== null
   const checking = state.check?.running ?? false
-  const pickable = visible.filter((p) => p.installed && p.removable).map((p) => p.name)
+  const pickable = visible.filter((p) => p.removable).map((p) => p.name)
   const picks = new Set(state.picks)
   const selected = state.plugins.filter((p) => picks.has(p.name))
   const visiblePicks = pickable.filter((name) => picks.has(name)).length
@@ -100,9 +100,9 @@ export function PluginList() {
           <span>已选 {selected.length} 项</span>
           <button type="button" className="btn btn--sm" disabled={busy || checking || !selected.some(isUpdateTarget)}
             onClick={() => void actions.updateSelected()}>更新</button>
-          <button type="button" className="btn btn--sm" disabled={busy || !selected.some((p) => p.disabled)}
+          <button type="button" className="btn btn--sm" disabled={busy || !selected.some((p) => p.installed && p.disabled)}
             onClick={() => void actions.enableSelected()}>启用</button>
-          <button type="button" className="btn btn--sm" disabled={busy || !selected.some((p) => !p.disabled)}
+          <button type="button" className="btn btn--sm" disabled={busy || !selected.some((p) => p.installed && !p.disabled)}
             onClick={() => void actions.disableSelected()}>停用</button>
           <button type="button" className="btn btn--sm" disabled={busy} onClick={() => void actions.uninstallSelected()}>卸载</button>
           <button type="button" className="icon-btn" title="取消全选" aria-label="取消全选" onClick={() => actions.setPicks([])}>

@@ -184,6 +184,18 @@
   flex: 0 0 auto;
 }
 
+.mkt__icon-slot {
+  display: inline-grid;
+}
+
+.mkt__icon-slot > .mkt__icon {
+  grid-area: 1 / 1;
+}
+
+.mkt__icon-slot > img:not([data-loaded]) {
+  visibility: hidden;
+}
+
 .mkt__icon--img {
   object-fit: contain;
   background: var(--bg-2);

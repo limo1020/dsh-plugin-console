@@ -177,6 +177,7 @@ let state: NetHealth = initialState()
 
 /** 上一次探活实际打的代理；与当前 configuredProxy 不一致时缓存视为过期 */
 let lastProbedFor: string | null = null
+let lastProbeVerifiedTunnel = false
 /** 正在进行的探活；并发 probeNow 共用它（写法同 net.ts 的 applyPromise） */
 let inFlight: { proxy: string; full: boolean; promise: Promise<NetHealth> } | null = null
 /** 定时探活句柄 */
@@ -485,6 +486,7 @@ export function probeNow(force = false, full = false): Promise<NetHealth> {
       }
       if (readConfiguredProxy() === target && inFlight?.promise === run) {
         lastProbedFor = target
+        lastProbeVerifiedTunnel = full
         recompute({ lastProbe: { at: Date.now(), ok, latencyMs, status, error } })
         if (full) activity('network', ok ? 'info' : 'warn', ok ? '代理连通测试通过' : '代理连通测试失败', {
           detail: `${safeLogText(target)}${error ? `\n${error}` : ` · HTTP ${status ?? '—'} · ${latencyMs ?? '—'} ms`}`
@@ -511,14 +513,17 @@ export function probeNow(force = false, full = false): Promise<NetHealth> {
  * `reason` 只写进诊断字段（`debugState().lastEnsureReason`），不参与判定，
  * 用来在排障时回答「这次探活是谁触发的」。永远 resolve，绝不 reject。
  */
-export async function ensureHealthy(reason: string): Promise<NetHealth> {
+export async function ensureHealthy(reason: string, verifyTunnel = false): Promise<NetHealth> {
   lastEnsureReason = typeof reason === 'string' && reason !== '' ? reason : null
   try {
     sync()
-    if (isFresh()) return clone(state)
     const proxy = state.configuredProxy
-    await probeNow(true)
-    if (proxy !== readConfiguredProxy()) return await ensureHealthy(reason)
+    if (!isFresh()) await probeNow(true)
+    if (proxy !== readConfiguredProxy()) return ensureHealthy(reason, verifyTunnel)
+    if (verifyTunnel && proxy && /^https?:/i.test(proxy) && state.lastProbe?.ok && !lastProbeVerifiedTunnel) {
+      await probeNow(true, true)
+      if (proxy !== readConfiguredProxy()) return ensureHealthy(reason, verifyTunnel)
+    }
     return clone(state)
   } catch {
     return clone(state)

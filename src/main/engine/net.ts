@@ -36,6 +36,7 @@ interface CacheEntry<T> {
 }
 
 const cache = new Map<string, CacheEntry<unknown>>()
+const packumentRequests = new Map<string, Promise<RegistryPackument>>()
 
 function readCache<T>(key: string): T | null {
   const hit = cache.get(key)
@@ -54,6 +55,8 @@ function writeCache<T>(key: string, value: T): void {
 /** 清空全部内存缓存（设置里换 registry / 换代理后调） */
 export function clearCache(): void {
   cache.clear()
+  packumentRequests.clear()
+  bundleFlags.clear()
 }
 
 /* ------------------------------------------------------------------ *
@@ -280,7 +283,30 @@ export function packumentBundleFlag(name: string): boolean | null {
 
 export async function registryPackument(name: string): Promise<RegistryPackument> {
   const clean = normName(name)
-  const blank = (): RegistryPackument => ({
+  if (!clean) return { ...emptyPackument(clean), error: '包名为空' }
+  const url = `${registryBase()}/${clean}`
+  const cached = readCache<RegistryPackument>(url)
+  if (cached) return { ...cached }
+
+  let request = packumentRequests.get(url)
+  if (!request) {
+    const pending = fetchPackument(clean, url).then(({ info, bundle }) => {
+      if (packumentRequests.get(url) === pending && (!info.error || info.notFound)) {
+        bundleFlags.set(clean, bundle)
+        writeCache(url, info)
+      }
+      return info
+    }).finally(() => {
+      if (packumentRequests.get(url) === pending) packumentRequests.delete(url)
+    })
+    packumentRequests.set(url, pending)
+    request = pending
+  }
+  return { ...await request }
+}
+
+function emptyPackument(clean: string): RegistryPackument {
+  return {
     name: clean,
     latest: null,
     distTags: {},
@@ -290,30 +316,18 @@ export async function registryPackument(name: string): Promise<RegistryPackument
     deprecated: null,
     notFound: false,
     error: null
-  })
-
-  if (!clean) return { ...blank(), error: '包名为空' }
-
-  // scoped 名字里的 `/` 保留、`@` 不编码：https://registry.npmjs.org/@scope/name 是合法请求
-  const url = `${registryBase()}/${clean}`
-  const key = `packument:${url}`
-
-  const cached = readCache<RegistryPackument>(key)
-  if (cached) {
-    if (!bundleFlags.has(clean)) bundleFlags.set(clean, null)
-    return { ...cached }
   }
+}
 
+async function fetchPackument(clean: string, url: string): Promise<{ info: RegistryPackument; bundle: boolean | null }> {
   const res = await httpJson<Record<string, unknown>>(url, { timeoutMs: 15000 })
 
   if (res.status === 404) {
-    const out: RegistryPackument = { ...blank(), notFound: true, error: NOT_FOUND_MSG }
-    writeCache(key, out)
-    return out
+    return { info: { ...emptyPackument(clean), notFound: true, error: NOT_FOUND_MSG }, bundle: null }
   }
 
   if (!res.ok || !res.data) {
-    return { ...blank(), error: res.error ?? '请求 npm registry 失败' }
+    return { info: { ...emptyPackument(clean), error: res.error ?? '请求 npm registry 失败' }, bundle: null }
   }
 
   const data = res.data
@@ -333,21 +347,20 @@ export async function registryPackument(name: string): Promise<RegistryPackument
     if (v && typeof v === 'object') ver = v as Record<string, unknown>
   }
 
-  bundleFlags.set(clean, declaresBundlePatch(ver ?? {}))
-
-  const out: RegistryPackument = {
-    name: str(data.name) ?? clean,
-    latest,
-    distTags,
-    description: str(ver?.description),
-    homepage: str(ver?.homepage),
-    repository: repoToString(ver?.repository),
-    deprecated: str(ver?.deprecated),
-    notFound: false,
-    error: null
+  return {
+    info: {
+      name: str(data.name) ?? clean,
+      latest,
+      distTags,
+      description: str(ver?.description),
+      homepage: str(ver?.homepage),
+      repository: repoToString(ver?.repository),
+      deprecated: str(ver?.deprecated),
+      notFound: false,
+      error: null
+    },
+    bundle: declaresBundlePatch(ver ?? {})
   }
-  writeCache(key, out)
-  return out
 }
 
 function normName(name: unknown): string {

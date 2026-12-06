@@ -2,7 +2,7 @@
  * PluginIcon —— 插件图标（列表行 20px / 详情头部 56px 共用）。
  *
  * 三种状态：
- *   loading —— 占位方块，轻微呼吸（prefers-reduced-motion 下关掉动画）
+ *   loading —— 显示首字母，图标就绪时替换
  *   ready   —— <img src={dataUrl}>，object-fit: contain，onError 降级到 monogram
  *   none    —— monogram 首字母占位（本机大多数插件没有图标，列表绝不能出现空洞）
  *
@@ -118,18 +118,6 @@ export function PluginIcon({ profile, name, size = 22, radius = 6, className }: 
   const box = { width: size, height: size, borderRadius: radius } as const
   const cls = className ? ` ${className}` : ''
 
-  if (dataUrl === undefined) {
-    return (
-      <span
-        className={`picon-ph picon-ph--loading${cls}`}
-        style={box}
-        aria-hidden="true"
-        data-icon-state="loading"
-        title={`${name} 图标加载中`}
-      />
-    )
-  }
-
   if (dataUrl) {
     return (
       <img
@@ -151,10 +139,10 @@ export function PluginIcon({ profile, name, size = 22, radius = 6, className }: 
 
   return (
     <span
-      className={`picon-ph picon-ph--mono${cls}`}
+      className={`picon-ph${cls}`}
       style={{ ...box, fontSize: Math.max(9, Math.round(size * 0.46)) }}
       aria-hidden="true"
-      data-icon-state="mono"
+      data-icon-state={dataUrl === undefined ? 'loading' : 'mono'}
       title={name}
     >
       {monogramOf(name)}
