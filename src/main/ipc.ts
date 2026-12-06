@@ -6,6 +6,7 @@ import type {
   AppSettings,
   DshStatus,
   FontsWriteInput,
+  GalleryOptions,
   MarketListOptions,
   OpLogLine,
   OpProgress,
@@ -399,9 +400,12 @@ export function registerIpc(): void {
 
   /* ---------------- 插件图集（README 截图） ---------------- */
 
-  ipcMain.handle(CH.pluginGallery, async (_e, profile: string, name: string) =>
-    gallery.pluginGallery(profile, name)
-  )
+  ipcMain.handle(CH.pluginGallery, (e, profile: string, name: string, options?: GalleryOptions) => {
+    const requestId = options?.requestId
+    return gallery.pluginGallery(profile, name, options, requestId ? (update) => {
+      if (!e.sender.isDestroyed()) e.sender.send(EV.galleryProgress, { ...update, requestId })
+    } : undefined)
+  })
 
   /* ---------------- 代理 ---------------- */
 

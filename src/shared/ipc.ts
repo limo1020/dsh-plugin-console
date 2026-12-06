@@ -17,6 +17,8 @@ import type {
   PluginIconResult,
   MarketList,
   MarketListOptions,
+  GalleryOptions,
+  GalleryProgress,
   GalleryResult,
   ProxyTestResult,
   VersionList,
@@ -117,6 +119,7 @@ export const EV = {
   opProgress: 'ev:op-progress',
   opDone: 'ev:op-done',
   updateProgress: 'ev:update-progress',
+  galleryProgress: 'ev:gallery-progress',
   windowState: 'ev:window-state',
   toast: 'ev:toast',
   dshStatus: 'ev:dsh-status',
@@ -329,7 +332,8 @@ export interface DshConsoleApi {
   /** 拉插件市场目录（默认走磁盘缓存，force 强制重拉） */
   marketList(opts?: MarketListOptions): Promise<MarketList>
   /** 找这个插件 README 里的截图，取好字节以 data URL 返回 */
-  pluginGallery(profile: string, name: string): Promise<GalleryResult>
+  pluginGallery(profile: string, name: string, options?: GalleryOptions): Promise<GalleryResult>
+  onGalleryProgress(cb: (p: GalleryProgress) => void): () => void
   onDshStatus(cb: (s: DshStatus) => void): () => void
   /**
    * 环境在后台被认出来了（异步路由命中安装根 / 用户改了路径设置后重探成功）。
@@ -351,9 +355,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   concurrency: 6,
   forceBundle: false,
   minimizeToTray: true,
-  theme: 'dark',
+  theme: 'light',
 
-  appearanceMode: 'dark',
+  appearanceMode: 'light',
+  uiFontFamily: '',
+  monoFontFamily: '',
   material: 'css',
   accent: '',
   ambient: '',
@@ -375,6 +381,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   panelOpacity: 0,
   panelBlur: 0,
 
-  activeThemeId: 'deep-sea-blue',
+  activeThemeId: 'morning-mist',
   customThemes: []
 }

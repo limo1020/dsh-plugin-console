@@ -679,70 +679,74 @@ function ImportTab({ profile, busy }: { profile: string; busy: boolean }) {
   const { actions } = useConsole()
   const [text, setText] = useState('')
   const [fileName, setFileName] = useState<string | null>(null)
-  const [preview, setPreview] = useState<ManifestPreview | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
+  const [checked, setChecked] = useState<{
+    profile: string
+    text: string
+    result: ManifestPreview | null
+    error: string | null
+  } | null>(null)
+  const [reading, setReading] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [revision, setRevision] = useState(0)
   const [readErr, setReadErr] = useState<string | null>(null)
 
   const debounced = useDebouncedValue(text, 500)
+  const valid = checked?.profile === profile && checked.text === text ? checked : null
+  const preview = valid?.result
+  const loading = reading || (Boolean(text.trim()) && !valid)
+  const locked = busy || submitting || reading
 
-  // 解析只在主进程做；读文件是本地读，不走 IPC
   useEffect(() => {
-    if (!debounced.trim()) {
-      setPreview(null)
-      setErr(null)
-      setLoading(false)
-      return
-    }
+    if (!debounced.trim() || reading) return
     let alive = true
-    setLoading(true)
-    api()
-      .importManifest(profile, debounced)
-      .then((r) => {
-        if (!alive) return
-        setPreview(r)
-        setErr(null)
-      })
-      .catch((e: unknown) => {
-        if (!alive) return
-        setPreview(null)
-        setErr(toMessage(e))
-      })
-      .finally(() => {
-        if (alive) setLoading(false)
-      })
+    void (async () => {
+      try {
+        const result = await api().importManifest(profile, debounced)
+        if (alive) setChecked({ profile, text: debounced, result, error: null })
+      } catch (error) {
+        if (alive) setChecked({ profile, text: debounced, result: null, error: toMessage(error) })
+      }
+    })()
     return () => {
       alive = false
     }
-  }, [debounced, profile])
+  }, [debounced, profile, reading, revision])
 
   const onPickFile = async (file: File | null) => {
-    if (!file) return
+    if (!file || locked) return
+    setReading(true)
+    setText('')
+    setChecked(null)
     setFileName(file.name)
     setReadErr(null)
     try {
       setText(await file.text())
     } catch (e: unknown) {
       setReadErr(`读不了这个文件：${toMessage(e)}`)
+    } finally {
+      setReading(false)
     }
   }
 
   const onClear = () => {
     setText('')
     setFileName(null)
-    setPreview(null)
-    setErr(null)
+    setChecked(null)
     setReadErr(null)
   }
 
   const onInstall = async () => {
-    const body = text.trim()
-    if (!body || !preview) return
-    const res = await actions.installManifest(profile, body, preview)
-    if (res?.ok) {
-      setText('')
-      setFileName(null)
-      setPreview(null)
+    if (locked || !preview?.ok || !preview.missing.length) return
+    setSubmitting(true)
+    try {
+      const result = await actions.installManifest(profile, text, preview)
+      if (result?.ok) onClear()
+      else if (result) {
+        setChecked(null)
+        setRevision((v) => v + 1)
+      }
+    } finally {
+      setSubmitting(false)
     }
   }
 
@@ -766,18 +770,18 @@ function ImportTab({ profile, busy }: { profile: string; busy: boolean }) {
                 // 清掉 value，不然再选同一个文件不触发 change
                 e.target.value = ''
               }}
-              disabled={busy}
+              disabled={locked}
               aria-label="选择清单 JSON 文件"
             />
             <span className="btn btn--sm mfst__file-btn">选择 JSON 文件</span>
           </label>
           {fileName ? <span className="mfst__fname mono truncate">{fileName}</span> : null}
-          {text.trim() ? (
+          {text || fileName ? (
             <button
               type="button"
               className="btn btn--sm btn--ghost"
               onClick={onClear}
-              disabled={busy}
+              disabled={locked}
               title="清空当前清单，重新选一份"
             >
               清空
@@ -785,7 +789,7 @@ function ImportTab({ profile, busy }: { profile: string; busy: boolean }) {
           ) : null}
         </div>
         <span className="field__hint">
-          文件只在本地读成文本，解析和安装都在主进程做。也可以用下面的框直接粘贴。
+          选择文件或粘贴清单 JSON。
         </span>
       </div>
 
@@ -795,7 +799,11 @@ function ImportTab({ profile, busy }: { profile: string; busy: boolean }) {
           className="textarea input--mono mfst__text"
           rows={6}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          disabled={locked}
+          onChange={(e) => {
+            setText(e.target.value)
+            setReadErr(null)
+          }}
           spellCheck={false}
           placeholder='{"kind":"dsh-plugin-console/manifest","version":1,…}'
           aria-label="清单 JSON 文本"
@@ -813,19 +821,19 @@ function ImportTab({ profile, busy }: { profile: string; busy: boolean }) {
         <div className="install__preview" role="status">
           <div className="install__row">
             <span className="spinner spinner--sm" />
-            <span className="muted">正在解析清单…</span>
+            <span className="muted">{reading ? '正在读取清单…' : '正在解析清单…'}</span>
           </div>
         </div>
       ) : null}
 
-      {!loading && err ? (
+      {valid?.error ? (
         <div className="install__preview install__preview--err" role="alert">
-          <div className="install__line install__err">解析清单失败：{err}</div>
+          <div className="install__line install__err">解析清单失败：{valid.error}</div>
           <div className="install__line">清单应该是本程序导出的 JSON 文件。</div>
         </div>
       ) : null}
 
-      {!loading && !err && preview && !preview.ok ? (
+      {preview && !preview.ok ? (
         <div className="install__preview install__preview--err" role="alert">
           <div className="install__line install__err">
             {preview.error ?? '这份清单读不出来。'}
@@ -834,11 +842,10 @@ function ImportTab({ profile, busy }: { profile: string; busy: boolean }) {
         </div>
       ) : null}
 
-      {!loading && !err && ok ? (
+      {ok ? (
         <div className="install__preview">
           <div className="install__line">
             清单里有 {ok.total} 个插件
-            {ok.profile && ok.profile !== profile ? `（导出时用的是 profile「${ok.profile}」）` : ''}
           </div>
 
           <div className="kv">
@@ -858,12 +865,11 @@ function ImportTab({ profile, busy }: { profile: string; busy: boolean }) {
 
           {count > 0 ? (
             <ul className="mfst__list">
-              {missing.slice(0, MISSING_PREVIEW_MAX).map((e) => (
+              {missing.slice(0, MISSING_PREVIEW_MAX).map((e, i) => (
                 <li className="mfst__item" key={e.name}>
-                  <span className="mono truncate mfst__item-name">{e.name}</span>
-                  {e.version ? <span className="badge badge--muted mono">{e.version}</span> : null}
-                  {e.inBundles ? <span className="badge badge--muted">bundles</span> : null}
-                  {e.disabled ? <span className="badge badge--warn">导出时已停用</span> : null}
+                  <span className="mono truncate mfst__item-name" title={ok.specs[i]}>{ok.specs[i]}</span>
+                  {e.disabled ? <span className="badge badge--warn">停用</span>
+                    : e.inBundles ? <span className="badge badge--muted">加入加载列表</span> : null}
                 </li>
               ))}
               {count > MISSING_PREVIEW_MAX ? (
@@ -883,8 +889,7 @@ function ImportTab({ profile, busy }: { profile: string; busy: boolean }) {
             <EmptyState
               compact
               icon="✓"
-              title="清单里的插件都已经装过了，没有需要安装的。"
-              hint="要装新东西就用「智能输入」贴仓库地址，或换个 profile 再导。"
+              title={ok.total ? '清单里的插件已全部安装' : '清单中没有可安装的插件'}
             />
           ) : (
             <div className="install__row">
@@ -892,10 +897,10 @@ function ImportTab({ profile, busy }: { profile: string; busy: boolean }) {
                 type="button"
                 className="btn btn--primary"
                 onClick={() => void onInstall()}
-                disabled={busy}
+                disabled={locked}
                 title={`把缺的 ${count} 个包装进 ${profile}（会先弹确认）`}
               >
-                {busy ? <span className="spinner spinner--sm" /> : null}
+                {submitting ? <span className="spinner spinner--sm" /> : null}
                 安装 {count} 个
               </button>
               <span className="muted">装完自动重拉插件列表。</span>

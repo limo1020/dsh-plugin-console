@@ -415,6 +415,9 @@ export interface AppSettings {
 
   /** 深浅模式。system = 跟随系统 */
   appearanceMode: AppearanceMode
+  /** 插件台的字体栈，空串使用内置默认值 */
+  uiFontFamily: string
+  monoFontFamily: string
   /** 壳层材质用自绘壁纸还是系统亚克力 / Mica */
   material: MaterialKind
   /** 品牌强调色，hex；空串 = 由主题 / 壁纸自动决定 */
@@ -576,8 +579,8 @@ export interface ManifestEntry {
   spec: string
   sourceKind: SourceKind
   version: string | null
-  inBundles: boolean
-  disabled: boolean
+  inBundles?: boolean
+  disabled?: boolean
 }
 
 export interface ManifestFile {
@@ -719,6 +722,21 @@ export interface GalleryResult {
   warnings: string[]
   error: string | null
 }
+
+export interface GalleryOptions {
+  repository?: string
+  repositoryOnly?: boolean
+  force?: boolean
+  requestId?: string
+}
+
+export interface GalleryProgress {
+  requestId: string
+  origin: string
+  index: number
+  image: GalleryImage
+}
+
 export interface VersionOption {
   /** 直接交给 pnpm 的完整 spec，如 `dsh-context@1.2.3`、`github:owner/repo#v1.0.0` */
   spec: string

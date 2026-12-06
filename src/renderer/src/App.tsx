@@ -6,7 +6,6 @@ import { ConfirmDialog } from './components/ConfirmDialog'
 import { EnvDiagnostics, missingEnvParts, wrongPickMessage } from './components/EnvDiagnostics'
 import { InstallPanel } from './components/InstallPanel'
 import FontPanel from './components/FontPanel'
-import { EmptyState } from './components/EmptyState'
 import { LogDrawer } from './components/LogDrawer'
 import { OperationBar } from './components/OperationBar'
 import { PluginDetail } from './components/PluginDetail'
@@ -18,6 +17,7 @@ import { StatusBar } from './components/StatusBar'
 import { TitleBar } from './components/TitleBar'
 import { Toasts } from './components/Toasts'
 import { preloadMarket } from './lib/marketCatalog'
+import { fontStack } from './lib/fonts'
 
 export function App() {
   return <ConsoleProvider><Shell /></ConsoleProvider>
@@ -45,8 +45,15 @@ function Shell() {
     return () => media.removeEventListener('change', apply)
   }, [mode, settings.enhanceContrast, settings.motionLevel, settings.sidebarWidth])
 
+  useLayoutEffect(() => {
+    const style = document.documentElement.style
+    style.setProperty('--console-ui-font', settings.uiFontFamily ? fontStack(settings.uiFontFamily, 'var(--font-ui-default)') : '')
+    style.setProperty('--console-mono-font', settings.monoFontFamily ? fontStack(settings.monoFontFamily, 'var(--font-mono-default)') : '')
+  }, [settings.uiFontFamily, settings.monoFontFamily])
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
       const mod = event.ctrlKey || event.metaKey
       const key = event.key.toLowerCase()
       if (mod && !event.shiftKey && !event.altKey && key === 'k' && !state.confirm && !state.settingsOpen) {
@@ -97,9 +104,7 @@ function Shell() {
                 <PageHeading title="安装插件" />
                 <InstallPanel />
               </>
-            ) : state.activeProfile ? (
-              <FontPanel profile={state.activeProfile} />
-            ) : <EmptyState title="没有可用的 profile" />}
+            ) : <FontPanel profile={state.activeProfile} />}
           </div>
         </main>
         {tabs ? <div className={`inspector${selected ? ' inspector--selected' : ''}`}>

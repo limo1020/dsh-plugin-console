@@ -8,11 +8,11 @@
  *   一、只收 `installed && removable` 的包 —— 也就是排除 `@deepseek-ai/*` 官方内置层，
  *       那部分是随 DSH 一起发的，不该进清单，也没法用 pnpm 重装；
  *   二、`spec` **保真** —— 优先用 profile `package.json` dependencies 里的原始值
- *       （`^1.66.5` / `link:D:\...` / `github:o/r`），否则本地路径来源的包装不回来；
+ *       （`^1.66.5` / `npm:real-package@next` / `github:o/r`），跳过本机路径来源；
  *   三、解析要**宽容** —— 缺 `kind` 的 `{ plugins: [...] }` 也认，只给 warning。
  */
 
-import { readFileSync, writeFileSync } from 'node:fs'
+import { writeFileSync } from 'node:fs'
 
 import { dialog } from 'electron'
 
@@ -38,8 +38,7 @@ const MANIFEST_KIND = 'dsh-plugin-console/manifest'
 /** `link:` / `file:` 这类本地路径来源 —— 换机器基本装不上，要提前警告 */
 const LOCAL_SOURCE_KINDS = new Set(['link', 'file', 'workspace'])
 
-/** 不带范围前缀的精确版本，如 `1.2.3` / `1.2.3-beta.1` */
-const EXACT_VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
+const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i
 
 /* ------------------------------------------------------------------ *
  * 小工具
@@ -148,7 +147,7 @@ export async function build(profile: string): Promise<ManifestBuildResult> {
         sourceKind: rec.sourceKind ?? safeClassify(spec),
         version: nonEmpty(rec.version),
         inBundles: rec.inBundles === true,
-        disabled: rec.disabled === true
+        disabled: rec.disabled === true || rec.disabledInPatch === true
       })
     }
 
@@ -211,19 +210,21 @@ function normalizeEntry(raw: unknown): ManifestEntry | null {
   const o = raw as Record<string, unknown>
 
   const name = nonEmpty(o['name'])
-  if (!name) return null
+  if (!name || !PACKAGE_NAME.test(name)) return null
 
-  const rawSpec = nonEmpty(o['spec'])
-  const spec = rawSpec ?? name
-  const kind = nonEmpty(o['sourceKind'])
+  if (o.spec != null && typeof o.spec !== 'string') return null
+  const spec = nonEmpty(o.spec) ?? name
+  const value = spec.startsWith(`${name}@`) ? spec.slice(name.length + 1) : spec
+  if (!value || /[\u0000-\u001f\u007f]/.test(value)) return null
+  const kind = classifySpec(value)
 
   return {
     name,
     spec,
-    sourceKind: (kind as ManifestEntry['sourceKind']) ?? safeClassify(spec),
-    version: nonEmpty(o['version']),
-    inBundles: o['inBundles'] === true,
-    disabled: o['disabled'] === true
+    sourceKind: kind === 'unknown' && /^[~^<>=*\d]/.test(value) ? 'npm' : kind,
+    version: nonEmpty(o.version),
+    inBundles: typeof o.inBundles === 'boolean' ? o.inBundles : undefined,
+    disabled: typeof o.disabled === 'boolean' ? o.disabled : undefined
   }
 }
 
@@ -284,7 +285,7 @@ export function parse(text: string): ManifestParseResult {
     plugins.push(entry)
   }
 
-  if (dropped > 0) warnings.push(`清单里有 ${dropped} 条条目缺少有效的 name，已丢弃`)
+  if (dropped > 0) warnings.push(`清单里有 ${dropped} 条插件名或安装来源无效，已跳过`)
   if (deduped > 0) warnings.push(`清单里有 ${deduped} 条重复的包名，已只保留第一条`)
   if (plugins.length === 0) warnings.push('清单里没有可用的插件条目')
 
@@ -304,33 +305,9 @@ export function parse(text: string): ManifestParseResult {
  * specsOf
  * ------------------------------------------------------------------ */
 
-/**
- * 决定导入时每条包交给 pnpm 什么 spec。
- *
- * - `npm`：清单导入的语义是「把这批插件装上」，装到最新更合理 → 只用包名。
- *   但如果清单里的 spec 本身就是精确版本（`1.2.3`，不带 `^` `~` 前缀）→ 尊重它，
- *   给 `name@1.2.3`，免得「照着清单重建环境」却装出别的版本。
- * - `link` / `file` / `git` / `tarball`：原样用 spec，本地路径和 git 来源必须保真。
- */
-export function specsOf(entries: ManifestEntry[]): string[] {
-  const out: string[] = []
-  for (const e of entries) {
-    if (!e || !e.name) continue
-    const spec = String(e.spec ?? '').trim()
-
-    if (e.sourceKind === 'npm') {
-      if (EXACT_VERSION_RE.test(spec)) {
-        out.push(`${e.name}@${spec}`)
-      } else {
-        out.push(e.name)
-      }
-      continue
-    }
-
-    /* 非 npm 来源：原样保真；spec 为空（异常清单）就退化成包名 */
-    out.push(spec || e.name)
-  }
-  return out
+/** 保留依赖名称与原始版本约束，包括 npm 别名和带名称的远程依赖。 */
+function installSpec({ name, spec }: ManifestEntry): string {
+  return spec === name || spec.startsWith(`${name}@`) ? spec : `${name}@${spec}`
 }
 
 /* ------------------------------------------------------------------ *
@@ -434,7 +411,7 @@ export async function preview(profile: string, text: string): Promise<ManifestPr
     else missing.push(e)
   }
 
-  const specs = specsOf(missing)
+  const specs = missing.map(installSpec)
 
   /* 人话警告 */
   const localCount = missing.filter((e) => LOCAL_SOURCE_KINDS.has(e.sourceKind)).length
@@ -467,13 +444,3 @@ export async function preview(profile: string, text: string): Promise<ManifestPr
   }
 }
 
-/* ------------------------------------------------------------------ *
- * 杂项导出
- * ------------------------------------------------------------------ */
-
-/** 给别处复用：读一个文件当清单文本（比如拖拽进来的路径） */
-export function readManifestFile(filePath: string): string {
-  return readFileSync(filePath, 'utf8')
-}
-
-export { MANIFEST_KIND }

@@ -132,7 +132,8 @@ function normalizeTheme(raw: unknown): ThemeSpec | null {
 function normalize(raw: unknown): AppSettings {
   const o = isPlainObject(raw) ? raw : {}
   const d = DEFAULT_SETTINGS
-  const theme = o.theme
+  const modes = ['dark', 'light', 'system'] as const
+  const appearanceMode = asEnum(o.appearanceMode, modes, asEnum(o.theme, modes, d.appearanceMode))
   const rawThemes = Array.isArray(o.customThemes) ? o.customThemes : []
   const customThemes: ThemeSpec[] = []
   const seenThemeIds = new Set<string>()
@@ -157,14 +158,11 @@ function normalize(raw: unknown): AppSettings {
     forceBundle: asBool(o.forceBundle, d.forceBundle),
     // 老配置文件里没有这个字段 → 走默认值 true（收进托盘），行为跟升级前一致：点 ✕ 不直接退出
     minimizeToTray: asBool(o.minimizeToTray, d.minimizeToTray),
-    theme: theme === 'dark' || theme === 'light' || theme === 'system' ? theme : d.theme,
+    theme: asEnum(o.theme, modes, appearanceMode),
 
-    appearanceMode: asEnum(
-      o.appearanceMode,
-      ['dark', 'light', 'system'] as const,
-      // 老配置只有 theme，用它兜底，别让升级把用户的深浅模式重置回暗色
-      theme === 'light' || theme === 'dark' ? theme : d.appearanceMode
-    ),
+    appearanceMode,
+    uiFontFamily: asString(o.uiFontFamily, d.uiFontFamily).trim().slice(0, 512),
+    monoFontFamily: asString(o.monoFontFamily, d.monoFontFamily).trim().slice(0, 512),
     material: asEnum(o.material, ['css', 'acrylic', 'mica'] as const, d.material),
     accent: asHex(o.accent, d.accent),
     ambient: asHex(o.ambient, d.ambient),
@@ -186,7 +184,7 @@ function normalize(raw: unknown): AppSettings {
     panelOpacity: asNum(o.panelOpacity, d.panelOpacity, 0, 1),
     panelBlur: asInt(o.panelBlur, d.panelBlur, 0, 60),
 
-    activeThemeId: asString(o.activeThemeId, d.activeThemeId) || d.activeThemeId,
+    activeThemeId: asString(o.activeThemeId, '') || (appearanceMode === 'dark' ? 'deep-sea-blue' : d.activeThemeId),
     customThemes
   }
 }
@@ -303,7 +301,10 @@ export function onChange(cb: (s: AppSettings) => void): () => void {
  * `customThemes` 也不在名单里：那是用户自己存的资产，「还原」不该删创作物。
  */
 const APPEARANCE_KEYS = [
+  'theme',
   'appearanceMode',
+  'uiFontFamily',
+  'monoFontFamily',
   'material',
   'accent',
   'ambient',

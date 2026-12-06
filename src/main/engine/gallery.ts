@@ -1,34 +1,10 @@
-/**
- * engine/gallery.ts —— 插件图集：把插件 README 里的截图抓成 data: URL。
- *
- * 设计要点（与 engine/icon.ts 同构）：
- *  1. 三级按「命中率」排序：npm registry 的 readme 字段 → 包内 README → GitHub raw 的 README。
- *     哪一级先抽出可用图片就用哪一级，剩下的不再跑。
- *  2. 本模块**永不抛异常**：所有失败都折成 { ok:false, error:'<中文原因>' }。
- *     注意区分两种「没图」：ok:true + images 为空 = README 读到了但里面没有截图（正常状态）；
- *     ok:false = 连 README 都没读到（网络 / 包不存在）。
- *  3. 模块级内存缓存（key = `${profile}\u0000${name}`，上限 40 条，TTL 10 分钟）
- *     + 并发去重（同一个 key 共用一个在飞 Promise）+ 两道并发闸门：
- *     解析闸门（最多 4 个插件同时解析）与取字节闸门（最多 4 张图同时下载）。
- *  4. 只认 .png/.jpg/.jpeg/.webp/.gif（.svg 全是徽章，一律丢），单张 ≤ 1.5 MB，
- *     还要过 magic bytes 校验才算真图片。
- *  5. 抽出来的候选再过一层「像不像截图」的筛子，三道：域名徽章表 → 文件名 / 路径的
- *     装饰图关键词（sponsor / logo / banner …）→ 下载后按宽高比砍掉 4:1 长条。
- *     同时在排序上把 screenshot / demo / preview 这类路径抬到前面。
- *     三道筛子全灭时退回筛前的候选（宁可给徽章也别给空白），并在 warnings 里说明。
- *  5. 联网一律走 net（httpJson 会按设置里的 proxy 切 Electron session 代理）；
- *     与图标和版本查询共用网络路由。
- *
- * 依赖方向：gallery → env（profile 目录）、gallery → inventory（pkgDir）、gallery → net（packument）。不反向依赖。
- */
-
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 
 import { DEFAULT_SETTINGS } from '../../shared/ipc'
-import type { AppSettings, GalleryImage, GalleryResult } from '../../shared/types'
+import type { GalleryImage, GalleryOptions, GalleryProgress, GalleryResult } from '../../shared/types'
 import { getProfileDir } from './env'
-import { pkgDir } from './inventory'
+import { pkgDir, readInstalledPkgJson } from './inventory'
 import * as net from './net'
 import { get as getSettings } from './settings'
 
@@ -36,8 +12,7 @@ import { get as getSettings } from './settings'
  * 常量
  * ------------------------------------------------------------------ */
 
-/** 单张截图最大字节数：1.5 MB（超了丢掉并记 warning，绝不截断） */
-const MAX_IMAGE_BYTES = Math.round(1.5 * 1024 * 1024)
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024
 
 /** 一个插件最多返回几张图（多了取正文里靠前的） */
 const MAX_IMAGES = 8
@@ -55,11 +30,11 @@ const MAX_LINKS = 6
 /** 缓存 TTL：10 分钟 */
 const CACHE_TTL_MS = 10 * 60 * 1000
 
-/** 缓存条数上限（超了删最早插入的那条） */
 const CACHE_LIMIT = 40
+const CACHE_DATA_LIMIT = 32 * 1024 * 1024
 
-/** 远端单次请求超时 */
-const REMOTE_TIMEOUT_MS = 10000
+const IMAGE_TIMEOUT_MS = 7500
+const README_TIMEOUT_MS = 5000
 
 /** README 文本解析上限：超过就只解析前 512 KB */
 const MAX_README_BYTES = 512 * 1024
@@ -73,9 +48,6 @@ const MAX_CONCURRENT = 4
 const UA = 'DSH-Plugin-Console/0.1'
 const RAW_HOST = 'https://raw.githubusercontent.com'
 const DEFAULT_REGISTRY = 'https://registry.npmjs.org'
-
-/** GitHub raw 上按这个顺序碰 ref */
-const GIT_REFS = ['HEAD', 'main', 'master'] as const
 
 /** 包内按这个顺序找 README */
 const LOCAL_READMES = ['README.md', 'readme.md', 'README_EN.md', 'README.zh-CN.md', 'docs/README.md'] as const
@@ -165,7 +137,6 @@ const MIN_ASPECT_RATIO = 0.42
  * 若不额外多收几张，丢两张就只剩 6 张（明明后面还有真截图）。
  * 多收 RATIO_DROP_SLACK 张候选当缓冲，收尾再切回 MAX_IMAGES。
  */
-const RATIO_DROP_SLACK = 4
 
 /**
  * 短边下限：README 里常混着小方块图标 / logo（180x180、256x256 这种），
@@ -181,12 +152,22 @@ const MIN_SHOT_SIDE = 280
  * ------------------------------------------------------------------ */
 
 interface CacheEntry {
-  at: number
+  until: number
+  size: number
   value: GalleryResult
 }
 
+type ImageUpdate = Omit<GalleryProgress, 'requestId'>
+type OnImage = (update: ImageUpdate) => void
+interface GalleryTask {
+  result: Promise<GalleryResult>
+  images: ImageUpdate[]
+  listeners: Set<OnImage>
+}
+
 const cache = new Map<string, CacheEntry>()
-const inflight = new Map<string, Promise<GalleryResult>>()
+const inflight = new Map<string, GalleryTask>()
+let cacheSize = 0
 
 /**
  * 并发闸门。插件列表首屏可能一次问好几个包，每个包一路要打 registry + 十几个远端请求，
@@ -222,34 +203,36 @@ const resolveGate = makeGate(MAX_CONCURRENT)
 /** 取字节闸门：同时最多下载 MAX_CONCURRENT 张图 */
 const bytesGate = makeGate(MAX_CONCURRENT)
 
-function cacheKey(profile: string, name: string): string {
-  return `${profile}\u0000${name}`
+function evict(key: string): void {
+  const entry = cache.get(key)
+  if (!entry) return
+  cacheSize -= entry.size
+  cache.delete(key)
 }
 
 function readCache(key: string): GalleryResult | null {
   const hit = cache.get(key)
   if (!hit) return null
-  if (Date.now() - hit.at > CACHE_TTL_MS) {
-    cache.delete(key)
+  if (Date.now() > hit.until) {
+    evict(key)
     return null
   }
+  cache.delete(key)
+  cache.set(key, hit)
   return hit.value
 }
 
-/** 写缓存；超过上限删最早插入的（Map 保持插入顺序） */
 function remember(key: string, value: GalleryResult): void {
-  if (cache.has(key)) cache.delete(key)
-  cache.set(key, { at: Date.now(), value })
-  while (cache.size > CACHE_LIMIT) {
+  if (!value.ok) return
+  evict(key)
+  const size = value.images.reduce((total, image) => total + image.dataUrl.length, 0)
+  cache.set(key, { until: Date.now() + (size ? CACHE_TTL_MS : 60_000), size, value })
+  cacheSize += size
+  while (cache.size > CACHE_LIMIT || cacheSize > CACHE_DATA_LIMIT) {
     const oldest = cache.keys().next()
     if (oldest.done) break
-    cache.delete(oldest.value)
+    evict(oldest.value)
   }
-}
-
-/** 清空图集缓存（给「重试」按钮用） */
-export function clearGalleryCache(): void {
-  cache.clear()
 }
 
 /* ------------------------------------------------------------------ *
@@ -315,10 +298,7 @@ function isInsideDir(parentDir: string, childPath: string): boolean {
 
 function registryBase(): string {
   try {
-    const s = getSettings() as Partial<AppSettings> | undefined
-    const r = s && typeof s === 'object' ? s.registry : null
-    const clean = typeof r === 'string' && r.trim() ? r.trim() : DEFAULT_REGISTRY
-    return clean.replace(/\/+$/, '')
+    return (getSettings().registry.trim() || DEFAULT_REGISTRY).replace(/\/+$/, '')
   } catch {
     /* 设置还没初始化 → 用默认 registry */
     return DEFAULT_SETTINGS.registry.replace(/\/+$/, '')
@@ -390,7 +370,8 @@ interface TextResult {
 async function fetchBuffer(
   url: string,
   maxBytes: number,
-  accept: string
+  accept: string,
+  timeoutMs: number
 ): Promise<{ ok: boolean; miss: boolean; buf: Buffer | null; error: string | null }> {
   const tooBig = (size: number): string => `文件超过 ${mb(maxBytes)} MB（实际 ${mb(size)} MB），已放弃`
 
@@ -400,11 +381,27 @@ async function fetchBuffer(
       if (!res.ok) return { ok: false, miss: false, buf: null, error: `HTTP ${res.status}` }
       const len = Number(res.headers.get('content-length'))
       if (len > maxBytes) return { ok: false, miss: false, buf: null, error: tooBig(len) }
-      const buf = Buffer.from(await res.arrayBuffer())
-      if (!buf.length) return { ok: false, miss: false, buf: null, error: '远端返回了空内容' }
-      if (buf.length > maxBytes) return { ok: false, miss: false, buf: null, error: tooBig(buf.length) }
-      return { ok: true, miss: false, buf, error: null }
-    }, REMOTE_TIMEOUT_MS)
+      if (!res.body) return { ok: false, miss: false, buf: null, error: '远端返回了空内容' }
+      const reader = res.body.getReader()
+      const chunks: Uint8Array[] = []
+      let size = 0
+      try {
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) break
+          size += value.byteLength
+          if (size > maxBytes) {
+            void reader.cancel().catch(() => {})
+            return { ok: false, miss: false, buf: null, error: tooBig(size) }
+          }
+          chunks.push(value)
+        }
+      } finally {
+        reader.releaseLock()
+      }
+      return size ? { ok: true, miss: false, buf: Buffer.concat(chunks, size), error: null }
+        : { ok: false, miss: false, buf: null, error: '远端返回了空内容' }
+    }, timeoutMs)
   } catch (e) {
     return { ok: false, miss: false, buf: null, error: `请求失败：${shortMsg(e)}` }
   }
@@ -412,7 +409,7 @@ async function fetchBuffer(
 
 /** 抓纯文本（README）。注意不能走 net.httpJson —— 它会把 README 当 JSON 解析掉。 */
 async function fetchText(url: string): Promise<TextResult> {
-  const got = await fetchBuffer(url, MAX_README_FETCH_BYTES, 'text/plain,text/markdown,*/*;q=0.8')
+  const got = await fetchBuffer(url, MAX_README_FETCH_BYTES, 'text/plain,text/markdown,*/*;q=0.8', README_TIMEOUT_MS)
   if (!got.ok || !got.buf) return { ok: false, miss: got.miss, text: null, error: got.error }
   return { ok: true, miss: false, text: got.buf.toString('utf8'), error: null }
 }

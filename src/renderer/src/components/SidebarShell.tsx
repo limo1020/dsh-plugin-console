@@ -20,7 +20,7 @@ export function SidebarShell() {
     } },
     { key: 'install', label: '安装插件', icon: PackagePlus, go: () => actions.setView('install') },
     { key: 'logs', label: '运行日志', icon: Activity, go: () => actions.setView('logs') },
-    { key: 'fonts', label: 'DSH 字体', icon: Type, go: () => actions.setView('fonts') }
+    { key: 'fonts', label: '字体', icon: Type, go: () => actions.setView('fonts') }
   ]
 
   useLayoutEffect(() => {

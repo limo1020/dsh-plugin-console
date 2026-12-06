@@ -39,7 +39,7 @@ import * as manifest from './manifest'
 import { compareVersions } from './updates'
 import { latestGitTag } from './remote'
 import { ensureHealthy } from './nethealth'
-import { addBundle, backupProfilePkg, bundleIndexOf, getBundles, hasDependency, readProfilePkg, removeBundle } from './bundles'
+import { addBundle, backupProfilePkg, bundleIndexOf, getBundles, hasDependency, readProfilePkg, removeBundle, setBundles } from './bundles'
 
 /* ------------------------------------------------------------------ *
  * 类型 / 常量
@@ -71,6 +71,7 @@ const OFFICIAL_PREFIX = '@deepseek-ai/'
 /** 正在跑的操作（供 activeOps / cancelOp） */
 const active = new Map<string, OpHooks | undefined>()
 const writingProfiles = new Set<string>()
+const cancelled = new Set<string>()
 
 let opSeq = 0
 
@@ -87,6 +88,7 @@ export function cancelOp(opId: string): boolean {
   if (!opId) return false
   const killed = pnpm.killOp(opId)
   const aborted = dshpm.abortOfficial(opId)
+  if (killed || aborted) cancelled.add(opId)
   return killed || aborted
 }
 
@@ -310,7 +312,7 @@ async function runPnpmAddish(
   let run = await runPnpmOp(ctx, hooks, args, timeoutMs)
   const tried = new Set<string>()
 
-  for (let round = 0; round < 2 && run.code !== 0; round += 1) {
+  for (let round = 0; round < 2 && run.code !== 0 && !cancelled.has(ctx.opId); round += 1) {
     const gitKeys = profileYaml.parseGitPrepareKeys(run.log)
     if (gitKeys.length > 0 && !tried.has('allowBuilds')) {
       tried.add('allowBuilds')
@@ -507,7 +509,7 @@ function reportBundleDiff(
 
   for (const name of added) {
     addChange(ctx, { name, from: null, to: null, action: 'bundled' })
-    logSystem(ctx, hooks, `${name} 已由 DSH 加入加载列表（重启后加载）`)
+    logSystem(ctx, hooks, `${name} 已加入加载列表（重启后加载）`)
   }
   for (const name of removed) {
     addChange(ctx, { name, from: null, to: null, action: 'unbundled' })
@@ -1088,6 +1090,7 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
   } finally {
     if (writeKey) writingProfiles.delete(writeKey)
     active.delete(opId)
+    cancelled.delete(opId)
   }
 }
 
@@ -1900,176 +1903,77 @@ async function opInstallManifest(
   ensurePnpmBaseline(ctx, hooks)
 
   const bundlesBefore = bundlesSnapshot(ctx.profileDir)
-
-  /* 6. 一次性批量安装 */
+  progressPhase(ctx, hooks, 'preparing', pv.missing.length)
   logSystem(ctx, hooks, `开始批量安装 ${pv.missing.length} 个插件`)
   const run = await runPnpmAddish(ctx, hooks, ['add', ...pv.specs], 15 * 60 * 1000)
-  let official = run.official
-
-  /** 逐个安装阶段收集到的失败明细 */
-  const failed: Array<{ name: string; detail: string }> = []
-
-  if (run.code !== 0) {
-    /*
-     * 先别急着降级 —— 也可能「其实全都装上了」。
-     *
-     * pnpm 在树里存在「带构建脚本但没被批准」的依赖时，会把一次成功的安装收成
-     * 退出码 1（见 installedOnDisk 的注释）。这种情况下降级逐个装等于把同样的活
-     * 再干 N 遍（实测 15 个包白跑 112 秒），而且每个包都会被再报一次假失败。
-     */
-    const landed = pv.missing.map((entry) => ({ entry, disk: installedOnDisk(ctx.profileDir, entry.name) }))
-    const notLanded = landed.filter((x) => !x.disk.present)
-
-    if (notLanded.length === 0) {
-      logSystem(
-        ctx,
-        hooks,
-        `命令退出码是 ${String(run.code)}，但清单里的 ${pv.missing.length} 个包都已经在磁盘上了 —— 按实际状态算成功（pnpm 会把「有依赖带构建脚本没被批准」这类提示升级成非零退出，包本身没问题）`
-      )
-    } else if (pv.specs.length > 1) {
-      /* 批量失败 → 降级逐个装，尽量救回能装的 */
-      logSystem(
-        ctx,
-        hooks,
-        `批量安装失败（exit ${String(run.code)}）：${run.timedOut ? '安装超时，已终止' : errorSummary(run.log)}`
-      )
-      if (landed.length > notLanded.length) {
-        logSystem(
-          ctx,
-          hooks,
-          `其中 ${landed.length - notLanded.length} 个其实已经在磁盘上了，只需要补装剩下 ${notLanded.length} 个`
-        )
-      }
-      logSystem(ctx, hooks, '降级为逐个安装，能装的先装上')
-
-      for (const { entry } of notLanded) {
-        const specOne = manifest.specsOf([entry])[0] ?? entry.name
-        logSystem(ctx, hooks, `逐个安装：${specOne}`)
-        const one = await runPnpmAddish(ctx, hooks, ['add', specOne], 15 * 60 * 1000)
-        official = official || one.official
-        if (one.code === 0) continue
-
-        /* 退出码非零也可能是假失败，落盘状态说了算 */
-        const disk = installedOnDisk(ctx.profileDir, entry.name)
-        if (disk.present) {
-          logSystem(
-            ctx,
-            hooks,
-            `${entry.name} 的命令退出码是 ${String(one.code)}，但磁盘上已经有了（${disk.version ?? '版本未知'}）—— 按成功算`
-          )
-          continue
-        }
-
-        const detail = one.timedOut
-          ? '安装超时，已终止'
-          : one.incompatible.length > 0
-            ? '与当前 dsh 运行时不兼容，官方已拒绝安装（profile 未被改动）'
-            : errorSummary(one.log)
-        failed.push({ name: entry.name, detail })
-        logSystem(ctx, hooks, `${entry.name} 安装失败：${detail}`)
-      }
-    } else {
-      /* 只有一个包，按 install 分支的方式直接报错 */
-      const detail = run.timedOut
-        ? '安装超时，已终止'
-        : run.incompatible.length > 0
-          ? '与当前 dsh 运行时不兼容，官方已拒绝安装（profile 未被改动）'
-          : errorSummary(run.log)
-      return fail(ctx, hooks, `清单导入失败（exit ${String(run.code)}）：${detail}`, run.code)
+  const jobs = pv.missing.map((entry, i) => ({ entry, spec: pv.specs[i]!, outcome: run }))
+  let deps = readProfilePkg(ctx.profileDir)?.dependencies ?? {}
+  const landed = (name: string) => Object.hasOwn(deps, name) && installedOnDisk(ctx.profileDir, name).present
+  const remaining = jobs.filter(({ entry }) => !landed(entry.name))
+  if (remaining.length && jobs.length > 1 && !cancelled.has(ctx.opId)) {
+    logSystem(ctx, hooks, `批量安装退出码 ${String(run.code)}，逐个补装 ${remaining.length} 个未落盘的包`)
+    for (const job of remaining) {
+      if (cancelled.has(ctx.opId)) break
+      logSystem(ctx, hooks, `逐个安装：${job.spec}`)
+      job.outcome = await runPnpmAddish(ctx, hooks, ['add', job.spec], 15 * 60 * 1000)
     }
+    deps = readProfilePkg(ctx.profileDir)?.dependencies ?? {}
   }
 
-  /* 7. 刷新记录 + 记 change（只记清单里缺的那些） */
+  progressPhase(ctx, hooks, 'verifying')
   ctx.cached = null
-  const after = toSnapshot(await safeList(ctx.profile, ctx, hooks))
-
+  const failed: Array<{ name: string; detail: string }> = []
   const installedNames: string[] = []
-  for (const entry of pv.missing) {
-    if (failed.some((f) => f.name === entry.name)) continue
-    if (!after.has(entry.name)) {
-      /*
-       * 清单快照里没有它 —— 但不能立刻判失败：inventory 是走 patch / bundles 那套
-       * 逻辑聚合出来的，偶发读取异常（safeList 会把异常吞成空列表）也会让这里看不到。
-       * 落盘状态是最后一道真话。
-       */
-      const disk = installedOnDisk(ctx.profileDir, entry.name)
-      if (!disk.present) {
-        failed.push({ name: entry.name, detail: '安装命令跑完了，但 node_modules 里没找到它' })
-        continue
-      }
-      logSystem(
-        ctx,
-        hooks,
-        `${entry.name} 不在插件清单的快照里，但磁盘上确实有（${disk.version ?? '版本未知'}）—— 按成功算`
-      )
+  const bundlesAfterInstall = bundlesSnapshot(ctx.profileDir)
+  const bundles = new Set(bundlesAfterInstall)
+  const { disabled } = state.readConsoleState(ctx.profileDir)
+  const { forceBundle } = safeSettings()
+  let disabledChanged = false
+  for (const { entry, outcome } of jobs) {
+    const { name } = entry
+    const pkg = Object.hasOwn(deps, name) ? safeInstalledPkgJson(ctx.profileDir, name) : null
+    if (!pkg) {
+      const detail = cancelled.has(ctx.opId)
+        ? '安装已取消'
+        : outcome.timedOut
+          ? '安装超时，已终止'
+          : outcome.code === 0
+            ? '安装命令结束后没有找到已写入的依赖'
+            : errorSummary(outcome.log)
+      failed.push({ name, detail })
+      continue
     }
-    const version = after.get(entry.name) ?? installedOnDisk(ctx.profileDir, entry.name).version ?? null
-    installedNames.push(entry.name)
-    addChange(ctx, { name: entry.name, from: null, to: version, action: 'added' })
-  }
 
-  /* 8. 加载列表（bundles） */
-  let bundled = 0
-  if (official) {
-    /* 官方通道已经在 reconcile() 里调和过 bundles，这里只报差异 */
-    const diff = reportBundleDiff(ctx, hooks, bundlesBefore, bundlesSnapshot(ctx.profileDir))
-    bundled = diff.added.length
-  } else {
-    const { forceBundle } = safeSettings()
-    const records = await safeList(ctx.profile, ctx, hooks)
-    for (const name of installedNames) {
-      const pkg = safeInstalledPkgJson(ctx.profileDir, name)
-      const shouldBundle = declaresBundle(pkg) || forceBundle
-      if (!shouldBundle) {
-        logSystem(
-          ctx,
-          hooks,
-          `${name} 装了但没进加载列表：它的 package.json 没有声明 dsh.bundle.patch，只会作为普通依赖存在`
-        )
-        continue
-      }
-      const okAdd = addBundle(ctx.profileDir, name)
-      if (okAdd) {
-        bundled += 1
-        const rec = findRecord(records, name)
-        addChange(ctx, {
-          name,
-          from: null,
-          to: rec?.version ?? after.get(name) ?? null,
-          action: 'bundled'
-        })
-        logSystem(ctx, hooks, `${name} 已加入加载列表，重启后加载`)
-      } else {
-        logSystem(ctx, hooks, `${name} 写入加载列表失败，请检查 profile 权限`)
-      }
+    if (outcome.code !== 0) logSystem(ctx, hooks, `${name} 命令退出码 ${String(outcome.code)}，已确认依赖落盘`)
+    installedNames.push(name)
+    addChange(ctx, { name, from: null, to: typeof pkg.version === 'string' ? pkg.version : null, action: 'added' })
+
+    if (entry.disabled || entry.inBundles === false) bundles.delete(name)
+    else if (entry.inBundles || (!outcome.official && (declaresBundle(pkg) || forceBundle))) bundles.add(name)
+
+    if (entry.disabled) {
+      const index = bundlesAfterInstall.indexOf(name)
+      disabled[name] = index >= 0 ? index : null
+      disabledChanged = true
+      logSystem(ctx, hooks, `${name} 已按清单保留为停用`)
+    } else if (Object.hasOwn(disabled, name)) {
+      delete disabled[name]
+      disabledChanged = true
     }
   }
 
-  /* 9. 之前被停用的 → 重新装上就算启用 */
-  try {
-    const st = state.readConsoleState(ctx.profileDir)
-    const disabled = { ...(st?.disabled ?? {}) }
-    let dirty = false
-    for (const name of installedNames) {
-      if (Object.prototype.hasOwnProperty.call(disabled, name)) {
-        delete disabled[name]
-        dirty = true
-      }
-    }
-    if (dirty) {
-      state.writeConsoleState(ctx.profileDir, { disabled, updatedAt: Date.now() })
-      logSystem(ctx, hooks, '已从停用名单移除这些包')
-    }
-  } catch (err) {
-    logSystem(
-      ctx,
-      hooks,
-      `更新停用名单失败（不影响安装）：${err instanceof Error ? err.message : String(err)}`
-    )
+  const nextBundles = [...bundles]
+  const bundleChanged = nextBundles.length !== bundlesAfterInstall.length
+    || nextBundles.some((name, i) => name !== bundlesAfterInstall[i])
+  const restored = bundleChanged ? setBundles(ctx.profileDir, nextBundles) : { ok: true, error: null }
+  if (restored.ok && disabledChanged) state.writeConsoleState(ctx.profileDir, { disabled, updatedAt: Date.now() })
+  const afterBundles = restored.ok ? nextBundles : bundlesAfterInstall
+  reportBundleDiff(ctx, hooks, bundlesBefore, afterBundles)
+  if (!restored.ok) {
+    logSystem(ctx, hooks, `加载状态恢复失败：${restored.error}`)
   }
 
-  /* 10. 结果 */
-  if (failed.length > 0) {
+  if (failed.length || !restored.ok) {
     ctx.failed = true
 
     /*
@@ -2106,27 +2010,22 @@ async function opInstallManifest(
     for (const f of failed) logSystem(ctx, hooks, `✗ ${f.name}：${f.detail}`)
 
     const message =
-      `清单导入：${installedNames.length} 个装好，${failed.length} 个失败（${shown}${rest}）`
+      `清单导入：${installedNames.length} 个装好，${failed.length} 个安装失败` +
+      (failed.length ? `（${shown}${rest}）` : '') +
+      (restored.ok ? '' : '，加载状态恢复失败，详见操作日志')
     return finish(ctx, hooks, {
       ok: false,
       /* 部分成功：界面按「部分完成」报，别把装好的那批一起打成红色失败 */
       partial: installedNames.length > 0,
-      code: run.code ?? 1,
+      code: run.code || 1,
       message,
-      restartRequired: true
+      restartRequired: installedNames.length > 0
     })
   }
 
-  const loadedText =
-    bundled > 0
-      ? `，其中 ${bundled} 个进了加载列表`
-      : '，但没有包进加载列表（未声明 dsh.bundle.patch）'
-  const message =
-    installedNames.length > 0
-      ? `已从清单安装 ${installedNames.length} 个插件：${installedNames.join('、')}${loadedText}`
-      : '清单导入完成，但没有检测到新的包'
-
-  return finish(ctx, hooks, { ok: true, code: run.code, message, restartRequired: true })
+  const loaded = installedNames.filter((name) => bundles.has(name)).length
+  const message = `已从清单安装 ${installedNames.length} 个插件，其中 ${loaded} 个进入加载列表`
+  return finish(ctx, hooks, { ok: true, code: 0, message, restartRequired: true })
 }
 
 /* ------------------------------------------------------------------ *

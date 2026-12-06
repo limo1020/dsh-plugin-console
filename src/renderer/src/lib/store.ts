@@ -1662,9 +1662,9 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
 
       const missing = preview.missing ?? []
       const count = missing.length
-      const shown = missing.slice(0, CONFIRM_LIST_MAX)
-      const bullets = shown.map((e) => (e.version ? `${e.name}  ${e.version}` : e.name))
-      if (count > shown.length) bullets.push(`…等 ${count} 个`)
+      if (!preview.ok || preview.profile !== target || !count) return null
+      const bullets = preview.specs.slice(0, CONFIRM_LIST_MAX)
+      if (count > bullets.length) bullets.push(`…等 ${count} 个`)
       const notes: string[] = []
       if (preview.present.length > 0) {
         notes.push(`${preview.present.length} 个已经在当前 profile 里，会跳过。`)

@@ -109,8 +109,9 @@ const api: DshConsoleApi = {
     ipcRenderer.invoke(CH.importManifest, profile, text) as Promise<ManifestPreview>,
 
   marketList: (opts) => ipcRenderer.invoke(CH.marketList, opts) as Promise<MarketList>,
-  pluginGallery: (profile, name) =>
-    ipcRenderer.invoke(CH.pluginGallery, profile, name) as Promise<GalleryResult>,
+  pluginGallery: (profile, name, options) =>
+    ipcRenderer.invoke(CH.pluginGallery, profile, name, options) as Promise<GalleryResult>,
+  onGalleryProgress: (cb) => subscribe(EV.galleryProgress, cb),
 
   /* ── 外观：主题 ─────────────────────────────────────── */
 

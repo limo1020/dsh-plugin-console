@@ -44,9 +44,11 @@
   --danger-line: color-mix(in srgb, var(--danger) 48%, var(--border));
   --danger-soft: color-mix(in srgb, var(--danger) 11%, var(--bg-1));
 
-  --font-ui: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
-  --font-ui-display: "Segoe UI Variable Display", var(--font-ui);
-  --font-mono: "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace;
+  --font-ui-default: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  --font-mono-default: "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace;
+  --font-ui: var(--console-ui-font, var(--font-ui-default));
+  --font-ui-display: var(--console-ui-font, "Segoe UI Variable Display", var(--font-ui-default));
+  --font-mono: var(--console-mono-font, var(--font-mono-default));
   --font-num: var(--font-mono);
   --fs-xxs: 10px;
   --fs-xs: 11px;
