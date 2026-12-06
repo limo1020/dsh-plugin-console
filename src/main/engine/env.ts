@@ -1861,7 +1861,10 @@ export function buildChildEnv(extra?: Record<string, string>, proxy = snapshot()
 
   applyProxyEnv(env, proxy)
 
-  if (s.registry) env.npm_config_registry = s.registry
+  if (s.registry) {
+    env.npm_config_registry = s.registry
+    env.pnpm_config_registry = s.registry
+  }
 
   const nodePath = resolveNodePath()
   const segments: string[] = []

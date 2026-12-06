@@ -14,6 +14,7 @@ import path from 'node:path'
 
 import type {
   InstallPreview,
+  ManifestEntry,
   OpChange,
   OpKind,
   OpLogLine,
@@ -1924,6 +1925,7 @@ async function opInstallManifest(
   ctx.cached = null
   const failed: Array<{ name: string; detail: string }> = []
   const installedNames: string[] = []
+  const installedEntries: ManifestEntry[] = []
   const bundlesAfterInstall = bundlesSnapshot(ctx.profileDir)
   const bundles = new Set(bundlesAfterInstall)
   const { disabled } = state.readConsoleState(ctx.profileDir)
@@ -1946,10 +1948,11 @@ async function opInstallManifest(
 
     if (outcome.code !== 0) logSystem(ctx, hooks, `${name} 命令退出码 ${String(outcome.code)}，已确认依赖落盘`)
     installedNames.push(name)
+    installedEntries.push(entry)
     addChange(ctx, { name, from: null, to: typeof pkg.version === 'string' ? pkg.version : null, action: 'added' })
 
     if (entry.disabled || entry.inBundles === false) bundles.delete(name)
-    else if (entry.inBundles || (!outcome.official && (declaresBundle(pkg) || forceBundle))) bundles.add(name)
+    else if (!outcome.official && (declaresBundle(pkg) || forceBundle)) bundles.add(name)
 
     if (entry.disabled) {
       const index = bundlesAfterInstall.indexOf(name)
@@ -1965,15 +1968,24 @@ async function opInstallManifest(
   const nextBundles = [...bundles]
   const bundleChanged = nextBundles.length !== bundlesAfterInstall.length
     || nextBundles.some((name, i) => name !== bundlesAfterInstall[i])
-  const restored = bundleChanged ? setBundles(ctx.profileDir, nextBundles) : { ok: true, error: null }
+  const { restored, specsRestored } = await dshpm.withOfficialLock(
+    env.getInstallRoot(), path.join(ctx.profileDir, 'package.json'), async () => ({
+      specsRestored: manifest.restoreNpmSpecs(ctx.profileDir, installedEntries),
+      restored: bundleChanged ? setBundles(ctx.profileDir, nextBundles) : { ok: true, error: null }
+    })
+  )
+
   if (restored.ok && disabledChanged) state.writeConsoleState(ctx.profileDir, { disabled, updatedAt: Date.now() })
   const afterBundles = restored.ok ? nextBundles : bundlesAfterInstall
   reportBundleDiff(ctx, hooks, bundlesBefore, afterBundles)
   if (!restored.ok) {
     logSystem(ctx, hooks, `加载状态恢复失败：${restored.error}`)
   }
+  if (!specsRestored.ok) {
+    logSystem(ctx, hooks, `清单原始安装规格恢复失败：${specsRestored.error}`)
+  }
 
-  if (failed.length || !restored.ok) {
+  if (failed.length || !restored.ok || !specsRestored.ok) {
     ctx.failed = true
 
     /*
@@ -2012,7 +2024,8 @@ async function opInstallManifest(
     const message =
       `清单导入：${installedNames.length} 个装好，${failed.length} 个安装失败` +
       (failed.length ? `（${shown}${rest}）` : '') +
-      (restored.ok ? '' : '，加载状态恢复失败，详见操作日志')
+      (restored.ok ? '' : '，加载状态恢复失败，详见操作日志') +
+      (specsRestored.ok ? '' : '，原始安装规格恢复失败，详见操作日志')
     return finish(ctx, hooks, {
       ok: false,
       /* 部分成功：界面按「部分完成」报，别把装好的那批一起打成红色失败 */

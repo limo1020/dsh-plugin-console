@@ -12,12 +12,15 @@
  *   三、解析要**宽容** —— 缺 `kind` 的 `{ plugins: [...] }` 也认，只给 warning。
  */
 
-import { writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 import { dialog } from 'electron'
+import { parseDocument } from 'yaml'
 
 import * as env from './env'
 import * as inventory from './inventory'
+import { readProfilePkg, writeProfilePkg, type WriteResult } from './bundles'
 import { classifySpec } from './spec'
 
 import type {
@@ -213,15 +216,15 @@ function normalizeEntry(raw: unknown): ManifestEntry | null {
   if (!name || !PACKAGE_NAME.test(name)) return null
 
   if (o.spec != null && typeof o.spec !== 'string') return null
-  const spec = nonEmpty(o.spec) ?? name
-  const value = spec.startsWith(`${name}@`) ? spec.slice(name.length + 1) : spec
-  if (!value || /[\u0000-\u001f\u007f]/.test(value)) return null
-  const kind = classifySpec(value)
+  const rawSpec = nonEmpty(o.spec) ?? name
+  const spec = rawSpec.startsWith(`${name}@`) ? rawSpec.slice(name.length + 1) : rawSpec
+  if (!spec || /[\u0000-\u001f\u007f]/.test(spec) || spec.startsWith('-')) return null
+  const kind = classifySpec(spec)
 
   return {
     name,
     spec,
-    sourceKind: kind === 'unknown' && /^[~^<>=*\d]/.test(value) ? 'npm' : kind,
+    sourceKind: kind === 'unknown' && /^[~^<>=*\d]/.test(spec) ? 'npm' : kind,
     version: nonEmpty(o.version),
     inBundles: typeof o.inBundles === 'boolean' ? o.inBundles : undefined,
     disabled: typeof o.disabled === 'boolean' ? o.disabled : undefined
@@ -307,7 +310,63 @@ export function parse(text: string): ManifestParseResult {
 
 /** 保留依赖名称与原始版本约束，包括 npm 别名和带名称的远程依赖。 */
 function installSpec({ name, spec }: ManifestEntry): string {
-  return spec === name || spec.startsWith(`${name}@`) ? spec : `${name}@${spec}`
+  return spec === name ? name : `${name}@${spec}`
+}
+
+/** pnpm add 会按实际版本改写 npm 范围，因此同步恢复清单规格和两份锁文件中的 specifier。 */
+export function restoreNpmSpecs(profileDir: string, entries: ManifestEntry[]): WriteResult {
+  const profile = readProfilePkg(profileDir)
+  const dependencies = profile?.dependencies
+  if (!dependencies) return { ok: true, error: null }
+
+  const needed = entries.filter(({ name, spec, sourceKind }) =>
+    sourceKind === 'npm' && spec !== name && Object.hasOwn(dependencies, name) && dependencies[name] !== spec
+  )
+  if (!needed.length) return { ok: true, error: null }
+
+  const lockfiles = [join(profileDir, 'pnpm-lock.yaml'), join(profileDir, 'node_modules', '.pnpm', 'lock.yaml')]
+  const modified: Array<{ path: string; before: string; after: string }> = []
+  const written: typeof modified = []
+  const write = (path: string, content: string): void => {
+    const temp = `${path}.${process.pid}.tmp`
+    try {
+      writeFileSync(temp, content, 'utf8')
+      renameSync(temp, path)
+    } finally {
+      rmSync(temp, { force: true })
+    }
+  }
+  try {
+    for (const path of lockfiles) {
+      if (!existsSync(path)) continue
+      const before = readFileSync(path, 'utf8')
+      const document = parseDocument(before)
+      if (document.errors.length) throw new Error(`解析锁文件失败：${path}`)
+      for (const { name, spec } of needed) {
+        const key = ['importers', '.', 'dependencies', name, 'specifier']
+        if (document.getIn(key) !== dependencies[name]) {
+          throw new Error(`${name} 在锁文件中的安装规格与 package.json 不一致：${path}`)
+        }
+        document.setIn(key, spec)
+      }
+      modified.push({ path, before, after: document.toString({ lineWidth: 0 }) })
+    }
+
+    for (const change of modified) {
+      write(change.path, change.after)
+      written.push(change)
+    }
+    for (const { name, spec } of needed) dependencies[name] = spec
+    const result = writeProfilePkg(profileDir, profile)
+    if (!result.ok) throw new Error(result.error ?? '写入 package.json 失败')
+    return result
+  } catch (error) {
+    let rollbackError: string | null = null
+    for (const change of written.reverse()) {
+      try { write(change.path, change.before) } catch (err) { rollbackError = textOf(err) }
+    }
+    return { ok: false, error: [textOf(error), rollbackError && `锁文件恢复失败：${rollbackError}`].filter(Boolean).join('；') }
+  }
 }
 
 /* ------------------------------------------------------------------ *
