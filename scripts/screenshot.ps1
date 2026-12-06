@@ -13,7 +13,7 @@
 #
 # 用法：
 #   pwsh -File scripts\screenshot.ps1 -Match "DSH 插件台"
-#   pwsh -File scripts\screenshot.ps1 -Match "DSH" -Out docs\shots\x.png -Repeat 2
+#   pwsh -File scripts\screenshot.ps1 -Match "DSH" -Out "$env:TEMP\dsh-console.png" -Repeat 2
 #   pwsh -File scripts\screenshot.ps1 -FullScreen
 param(
   [string]$Match = 'DSH',
@@ -141,7 +141,7 @@ if ($FullScreen) {
 }
 
 if (-not $Out) {
-  $dir = Join-Path (Get-Location) 'docs\shots'
+  $dir = Join-Path $env:TEMP 'dsh-plugin-console-screenshots'
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   $Out = Join-Path $dir ("shot-" + (Get-Date -Format 'HHmmss') + ".png")
 }

@@ -12,7 +12,7 @@
  * 条目、其余键、注释、缩进风格、数组顺序一个字节都不动 —— 整份 YAML 序列化重写会
  * 吃掉注释和 - insert: 形态的条目，这个代价不能付。
  *
- * 生效链路（结论来自 docs/ref-font-injection.md）：宿主 @deepseek-ai/dsh-client-ui-theme
+ * 生效链路：宿主 @deepseek-ai/dsh-client-ui-theme
  * 把这三个字段声明成 volatile 配置项，浏览器侧 ThemePresenter 把它们写到 document.body 的
  * --dsh-font-family-<role> 变量上；DSH 的 HMR 又在监听 profile.patchPath 与 home patch，
  * 所以写完不需要重启 DSH，几秒内自己热加载。

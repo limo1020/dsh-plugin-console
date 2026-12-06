@@ -9,9 +9,9 @@
  *
  * 用法：
  *   node scripts/cdp-eval.mjs "document.documentElement.scrollWidth"
- *   node scripts/cdp-eval.mjs --file scripts/probe.js
- *   node scripts/cdp-eval.mjs --shot docs/shots/foo.png
- *   node scripts/cdp-eval.mjs --shot docs/shots/foo.png --wait 800
+ *   node scripts/cdp-eval.mjs --file path/to/check.js
+ *   node scripts/cdp-eval.mjs --shot "$env:TEMP/dsh-console.png"
+ *   node scripts/cdp-eval.mjs --shot "$env:TEMP/dsh-console.png" --wait 800
  *
  * 前置：应用带 --remote-debugging-port=9333 启动。
  */

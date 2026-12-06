@@ -6,6 +6,3 @@ release/
 .DS_Store
 
 *.tsbuildinfo
-docs/shots/_*
-docs/shots/run.log*
-release/_archive/

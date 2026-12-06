@@ -18,7 +18,6 @@ const MIN_COL_W = 200
 /** 量不到实际行高时的兜底（卡片 158 + 行间距 12） */
 const FALLBACK_ROW_H = 170
 
-const EMPTY_ENTRIES: MarketEntry[] = []
 const SORTS: { key: MarketSort; label: string; hint: string }[] = [
   { key: 'stars', label: '星标', hint: '按 GitHub 星标从多到少' },
   { key: 'downloads', label: '下载量', hint: '按 npm 下载量从多到少' },
@@ -441,11 +440,9 @@ function CardIcon({ entry, size }: { entry: MarketEntry; size: number }) {
 export interface MarketTabProps {
   /** 装到哪个 profile（安装 / 已装判定都用它） */
   profile: string
-  /** 装成功后回调（父级可以顺手刷新插件列表） */
-  onInstalled?: (entry: MarketEntry) => void
 }
 
-export function MarketTab({ profile, onInstalled }: MarketTabProps) {
+export function MarketTab({ profile }: MarketTabProps) {
   const { state, actions } = useConsole()
 
   const [list, setList] = useState(() => cachedMarket() ?? bundledPreview)
@@ -717,7 +714,7 @@ export function MarketTab({ profile, onInstalled }: MarketTabProps) {
     const installedNow = isInstalled(entry)
     setInstalling(entry.name)
     try {
-      const res = await actions.installSpec(spec, profile, {
+      await actions.installSpec(spec, profile, {
         normalized: spec,
         name: pkgOf(entry),
         // 目录里的 version 是它收录时的快照，不是这次真要装的版本（实际拿的是 registry / 仓库上的最新），
@@ -726,7 +723,6 @@ export function MarketTab({ profile, onInstalled }: MarketTabProps) {
         isDshPlugin: null,
         alreadyInstalled: installedNow ? (entry.version ?? '已装') : null
       })
-      if (res?.ok) onInstalled?.(entry)
     } finally {
       setInstalling(null)
     }
@@ -741,10 +737,7 @@ export function MarketTab({ profile, onInstalled }: MarketTabProps) {
       version: option.value,
       isDshPlugin: null
     })
-    if (res?.ok) {
-      setPicker(false)
-      onInstalled?.(entry)
-    }
+    if (res?.ok) setPicker(false)
   }
 
   const openDetail = (entry: MarketEntry, trigger: HTMLElement) => {
@@ -761,7 +754,7 @@ export function MarketTab({ profile, onInstalled }: MarketTabProps) {
   const openCurrent = open ? installedVersionOf(open) : undefined
 
   return (
-    <div className="install__pane mkt">
+    <div className="install__pane mkt" data-catalog-state={partial ? 'preview' : 'complete'}>
       <div className="mkt__bar">
         <div className="mkt__search">
           <Search className="mkt__search-icon" aria-hidden="true" size={16} />

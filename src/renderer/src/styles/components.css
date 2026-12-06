@@ -493,6 +493,7 @@
   display: flex;
   gap: var(--space-2);
   flex: 0 0 auto;
+  margin-left: auto;
 }
 
 .settings__group {
@@ -624,26 +625,26 @@
 .toasts {
   position: fixed;
   right: var(--space-4);
-  bottom: var(--space-4);
+  bottom: calc(32px + var(--space-3));
   z-index: var(--z-toast);
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  width: var(--toast-w);
   max-width: calc(100vw - var(--space-8));
+  align-items: flex-end;
   pointer-events: none;
 }
 
 .toast {
   pointer-events: auto;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--space-2);
+  max-width: min(var(--toast-w), 100%);
   padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
   border: 1px solid var(--border-strong);
-  border-left-width: 3px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-3);
+  border-radius: var(--radius-md);
+  background: var(--bg-1);
   box-shadow: var(--shadow-2);
   animation: toast-in var(--dur-base) var(--ease-out);
 }
@@ -659,28 +660,10 @@
   }
 }
 
-.toast--info {
-  border-left-color: var(--accent);
-}
-
-.toast--success {
-  border-left-color: var(--ok);
-}
-
-.toast--warn {
-  border-left-color: var(--warn);
-}
-
-.toast--error {
-  border-left-color: var(--danger);
-}
-
 .toast__mark {
   flex: 0 0 auto;
-  width: 14px;
-  font-size: var(--fs-sm);
-  line-height: 18px;
-  text-align: center;
+  align-self: flex-start;
+  margin-top: 3px;
 }
 
 .toast--info .toast__mark {
@@ -727,9 +710,9 @@
 
 .toast__close {
   flex: 0 0 auto;
-  width: 20px;
-  height: 20px;
-  font-size: 10px;
+  align-self: flex-start;
+  width: 22px;
+  height: 22px;
 }
 
 /* =============================== 空态 =============================== */

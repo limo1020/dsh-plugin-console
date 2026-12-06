@@ -258,7 +258,7 @@ export function SettingsDialog() {
       // 归一化后的值就是真正生效的值，写回草稿免得下次打开看着还是旧的
       setDraft((d) => ({ ...d, proxy: normalizedProxy || null }))
       actions.closeSettings()
-    } else setErr('保存失败，主进程拒绝了这次写入。看日志抽屉与 Toast 里的具体原因。')
+    } else setErr('保存失败。具体原因可在通知和运行日志中查看。')
   }
 
   const probeText = (key: 'dshHome' | 'installRoot') => {
@@ -873,10 +873,6 @@ export function SettingsDialog() {
         </div>
 
         <div className="dialog__foot">
-          <span className="dialog__foot-note muted">
-            外观（模式、材质、颜色、壁纸、侧边栏、动效、主题）改完就已经生效。这里只负责
-            DSH_HOME / 安装根 / registry / 代理地址 / 并发数这些要重启或改安装行为的字段，并把环境信息重拉一遍。
-          </span>
           <div className="dialog__foot-actions">
             <button type="button" className="btn btn--ghost" onClick={actions.closeSettings} disabled={saving}>
               取消

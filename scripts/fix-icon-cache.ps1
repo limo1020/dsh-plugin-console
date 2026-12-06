@@ -2,7 +2,7 @@
 #
 # 什么时候用：exe 里已经是新图标、窗口 WM_GETICON 也已经是新图标，
 # 但任务栏按钮还是老样子。这时问题在 explorer 的 iconcache_*.db 里，
-# 不在应用代码里。详见 docs/_log.md 的「任务栏图标一直是 Electron 默认原子图」。
+# 不在应用代码里。
 #
 # 用法：pwsh -File scripts\fix-icon-cache.ps1
 #      或右键「使用 PowerShell 运行」

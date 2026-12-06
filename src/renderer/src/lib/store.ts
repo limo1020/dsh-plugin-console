@@ -1275,7 +1275,10 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       dispatch({ type: 'checkStart', total: names?.length ?? plugins.length, automatic })
       try {
         const map = await api().checkUpdates(profile, names)
-        if (generation !== mutationSeq.current || profile !== stateRef.current.activeProfile) return
+        if (generation !== mutationSeq.current || profile !== stateRef.current.activeProfile) {
+          if (automatic) startupCheckStarted.current = false
+          return
+        }
         dispatch({ type: 'updatesChecked', value: map })
         if (automatic) return
         const patched = Object.values(map)

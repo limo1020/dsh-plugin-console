@@ -238,9 +238,7 @@ export function registerIpc(): void {
 
   ipcMain.handle(CH.checkUpdates, async (_e, profile: string, names?: string[]) => {
     const runId = `check-${Date.now()}-${++opSeq}`
-    const result = await updates.checkUpdates(profile, names, (p: UpdateCheckProgress) => broadcast(EV.updateProgress, p), runId)
-    await annotateDescriptions(Object.values(result))
-    return result
+    return updates.checkUpdates(profile, names, (p: UpdateCheckProgress) => broadcast(EV.updateProgress, p), runId)
   })
 
   ipcMain.handle(CH.registryLookup, async (_e, _profile: string, name: string) =>

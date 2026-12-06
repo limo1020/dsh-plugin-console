@@ -11,7 +11,6 @@ import type { InstallPreview, ManifestPreview, SearchHit, VersionOption } from '
 import { api, toMessage, useDebouncedValue } from '../api'
 import { useConsole, type InstallConfirmHint } from '../lib/store'
 import { hitDesc } from '../lib/desc'
-import { preloadMarket } from '../lib/marketCatalog'
 import { EmptyState } from './EmptyState'
 import { envRedetectFn, pickDirectoryFn, pickedIsValid, wrongPickMessage } from './EnvDiagnostics'
 import { MarketTab } from './MarketTab'
@@ -51,7 +50,6 @@ export function InstallPanel() {
 
   const profile = state.activeProfile
   const busy = state.op !== null
-  useEffect(() => { if (profile) void preloadMarket().catch(() => {}) }, [profile])
 
   /** 左右方向键在 tab 之间挪焦点并激活（WAI-ARIA tabs 的常规键盘行为） */
   const onTabKey = (e: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {

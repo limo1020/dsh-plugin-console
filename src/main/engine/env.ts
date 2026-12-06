@@ -561,7 +561,6 @@ const DISK_SCAN_INTENT_RE =
  *   4. 每个「值得下探」的目录最多再列 DISK_SCAN_MAX_KIDS 个子目录。
  * 最坏 = 6 个盘（DRIVE_LETTERS）× 200 顶层目录 × 1 次 existsSync（读 package.json 前先看存在性），
  * 外加 ≤260 次 readdir，任何一项先到就停；时间闸 1.2s 硬封顶。
- * 实测见 docs/env-discovery.md 第 4 节（本机 C/D/E/F 四盘 ≈ 百毫秒级）。
  *
  * 为什么要「第一层每个目录都直接测一次」：几百次 existsSync + 小文件读的代价可以忽略，
  * 而换来的是「不管用户把目录起成什么名字都能撞上」—— 命名约定这条路已经证明不够用了。
