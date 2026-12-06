@@ -8,6 +8,7 @@ import { InstallPanel } from './components/InstallPanel'
 import FontPanel from './components/FontPanel'
 import { EmptyState } from './components/EmptyState'
 import { LogDrawer } from './components/LogDrawer'
+import { OperationBar } from './components/OperationBar'
 import { PluginDetail } from './components/PluginDetail'
 import { PluginList } from './components/PluginList'
 import { RuntimeProvision } from './components/RuntimeProvision'
@@ -16,6 +17,7 @@ import { SidebarShell } from './components/SidebarShell'
 import { StatusBar } from './components/StatusBar'
 import { TitleBar } from './components/TitleBar'
 import { Toasts } from './components/Toasts'
+import { preloadMarket } from './lib/marketCatalog'
 
 export function App() {
   return <ConsoleProvider><Shell /></ConsoleProvider>
@@ -26,6 +28,10 @@ function Shell() {
   const searchRef = useRef<HTMLInputElement>(null)
   const initialTheme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'
   const mode = state.settings ? settings.appearanceMode : initialTheme
+
+  useEffect(() => {
+    if (state.ready && window.dsh) void preloadMarket().catch(() => {})
+  }, [state.ready])
 
   useLayoutEffect(() => {
     const root = document.documentElement
@@ -75,6 +81,7 @@ function Shell() {
       <div className="app__body">
         <SidebarShell />
         <main className="app__main">
+          <OperationBar />
           {envBroken ? <EnvSetupCard /> : null}
           {!envBroken && warnings.length ? (
             <div className="banner banner--warn app__warn" role="status">

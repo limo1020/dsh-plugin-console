@@ -308,7 +308,7 @@ export function PluginDetail() {
           className="icon-btn detail__remove"
           onClick={() => void actions.uninstall(rec)}
           disabled={busy || !rec.removable}
-          title={rec.removable ? '两步确认后卸载' : '不可卸载（内置或被依赖）'}
+          title={rec.removable ? '卸载插件' : '不可卸载（内置或被依赖）'}
           aria-label="卸载"
         >
           <Trash2 size={16} />

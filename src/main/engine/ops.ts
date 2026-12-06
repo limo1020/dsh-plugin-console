@@ -17,6 +17,7 @@ import type {
   OpChange,
   OpKind,
   OpLogLine,
+  OpProgress,
   OpRequest,
   OpResult,
   ParsedSpec,
@@ -47,6 +48,7 @@ import { addBundle, backupProfilePkg, bundleIndexOf, getBundles, readProfilePkg,
 export interface OpHooks {
   opId?: string
   onLog?: (line: OpLogLine) => void
+  onProgress?: (progress: OpProgress) => void
 }
 
 interface Ctx {
@@ -59,6 +61,8 @@ interface Ctx {
   lines: string[]
   failed: boolean
   cached: PluginRecord[] | null
+  progress?: OpProgress
+  lastProgressAt: number
 }
 
 /** 官方内置包前缀：随 runtime 发布，不允许卸载 */
@@ -66,6 +70,7 @@ const OFFICIAL_PREFIX = '@deepseek-ai/'
 
 /** 正在跑的操作（供 activeOps / cancelOp） */
 const active = new Map<string, OpHooks | undefined>()
+const writingProfiles = new Set<string>()
 
 let opSeq = 0
 
@@ -112,6 +117,22 @@ function logSystem(ctx: Ctx, hooks: OpHooks | undefined, text: string): void {
 function logStd(ctx: Ctx, hooks: OpHooks | undefined, text: string, channel: 'stdout' | 'stderr'): void {
   ctx.lines.push(text)
   emit(ctx, hooks, channel, text)
+  if (ctx.progress?.phase !== 'installing' || Date.now() - ctx.lastProgressAt < 150) return
+  const counts: NonNullable<OpProgress['counts']> = {}
+  for (const [, key, value] of text.matchAll(/\b(resolved|reused|downloaded|added)\s+(\d+)/g)) {
+    counts[key as keyof typeof counts] = Number(value)
+  }
+  if (Object.keys(counts).length) sendProgress(ctx, hooks, { ...ctx.progress, counts: { ...ctx.progress.counts, ...counts } })
+}
+
+function sendProgress(ctx: Ctx, hooks: OpHooks | undefined, progress: OpProgress): void {
+  ctx.progress = progress
+  ctx.lastProgressAt = Date.now()
+  hooks?.onProgress?.(progress)
+}
+
+function progressPhase(ctx: Ctx, hooks: OpHooks | undefined, phase: OpProgress['phase'], packages = ctx.progress?.packages): void {
+  sendProgress(ctx, hooks, { opId: ctx.opId, phase, packages })
 }
 
 function addChange(ctx: Ctx, change: OpChange): void {
@@ -212,7 +233,7 @@ function chunkToLines(onLine: (line: string, channel: 'stdout' | 'stderr') => vo
   const tails: Record<'stdout' | 'stderr', string> = { stdout: '', stderr: '' }
   return (text, channel) => {
     const buf = (tails[channel] ?? '') + text
-    const parts = buf.split(/\r?\n/)
+    const parts = buf.split(/\r\n|\r|\n/)
     tails[channel] = parts.pop() ?? ''
     for (const line of parts) onLine(line, channel)
   }
@@ -226,6 +247,7 @@ function chunkToLines(onLine: (line: string, channel: 'stdout' | 'stderr') => vo
  * 不在（换了安装路径 / 版本对不上）时退化到自建 pnpm，行为等价但少了那四样。
  */
 async function runPnpmOp(ctx: Ctx, hooks: OpHooks | undefined, args: string[], timeoutMs?: number): Promise<RunOutcome> {
+  progressPhase(ctx, hooks, 'installing')
   const argv = pnpmArgv(args)
   const health = await ensureHealthy(`pnpm ${args[0]}`)
   const proxy = health.mode === 'direct-fallback' ? null : health.configuredProxy
@@ -975,13 +997,16 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
     changes: [],
     lines: [],
     failed: false,
-    cached: null
+    cached: null,
+    lastProgressAt: 0
   }
 
   const post = (result: OpResult): OpResult => ({ ...result, opId, kind, profile, startedAt })
 
   active.set(opId, hooks)
+  let writeKey: string | undefined
   try {
+    progressPhase(ctx, hooks, 'preparing', req.targets?.length)
     /* ---------- 公共前置：profile 目录 ---------- */
     let profileDir = ''
     try {
@@ -993,6 +1018,10 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
     if (!profileDir || !existsSync(profileDir)) {
       return post(fail(ctx, hooks, `profile 目录不存在：${profileDir || profile}`))
     }
+    const key = process.platform === 'win32' ? profileDir.toLowerCase() : profileDir
+    if (writingProfiles.has(key)) return post(fail(ctx, hooks, '此 profile 正在处理另一项操作'))
+    writeKey = key
+    writingProfiles.add(key)
 
     logSystem(ctx, hooks, `profile：${profile} → ${profileDir}`)
 
@@ -1075,6 +1104,7 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
     logSystem(ctx, hooks, `操作异常终止：${message}`)
     return post(finish(ctx, hooks, { ok: false, code: -1, message, restartRequired: false }))
   } finally {
+    if (writeKey) writingProfiles.delete(writeKey)
     active.delete(opId)
   }
 }
@@ -1469,6 +1499,7 @@ async function opUpdate(
     }
     return finish(ctx, hooks, { ok: true, code: 0, message: '没有指定要更新的包', restartRequired: false })
   }
+  progressPhase(ctx, hooks, 'preparing', targets.length)
 
   const backup = backupProfilePkg(ctx.profileDir)
   logSystem(ctx, hooks, backup ? `已备份 package.json → ${backup}` : 'package.json 不存在，跳过备份')
@@ -1560,6 +1591,7 @@ async function opUpdate(
     const bundlesBefore = bundlesSnapshot(ctx.profileDir)
     logSystem(ctx, hooks, `开始更新 ${touched.length} 个包：${touched.join('、')}`)
     let run = await runPnpmAddish(ctx, hooks, ['add', ...installArgs])
+    progressPhase(ctx, hooks, 'verifying')
     if (run.code !== 0) {
       /*
        * 同 opInstall：退出码非零也可能是假失败（pnpm 的「未批准构建脚本」会把
@@ -1616,6 +1648,7 @@ async function opUpdate(
           hooks,
           ['add', ...stuck.map((name) => `${name}@${wanted.get(name)}`)]
         )
+        progressPhase(ctx, hooks, 'verifying')
         if (retry.code === 0) {
           run = retry
           ctx.cached = null
@@ -1644,6 +1677,7 @@ async function opUpdate(
   if (links.length > 0) {
     logSystem(ctx, hooks, `本地链接包走重连（pnpm install）：${links.join('、')}`)
     const run = await runPnpmAddish(ctx, hooks, ['install'])
+    progressPhase(ctx, hooks, 'verifying')
     if (run.code !== 0) {
       logSystem(ctx, hooks, `链接包重连失败：${errorSummary(run.log)}`)
     } else {

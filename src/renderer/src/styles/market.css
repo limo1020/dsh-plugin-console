@@ -107,14 +107,6 @@
   color: var(--fg-3);
 }
 
-.mkt__cached {
-  color: var(--fg-1);
-  padding: 1px 6px;
-  background: var(--accent-soft);
-  border: 1px solid var(--accent-line);
-  border-radius: var(--radius-sm);
-}
-
 .mkt__loading-line {
   display: flex;
   align-items: center;
@@ -305,22 +297,6 @@
   color: var(--fg-3);
 }
 
-/* ---------------------------------------------------------------- 底部窗口位置说明 */
-
-.mkt__more {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-3);
-  padding: var(--space-3) 0 var(--space-4);
-}
-
-.mkt__more-count,
-.mkt__more-done {
-  font-size: var(--fs-xs);
-  color: var(--fg-2);
-}
-
 /* ---------------------------------------------------------------- 详情覆盖层 */
 
 .mkt__overlay {
@@ -507,8 +483,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .mkt__card,
-  .mkt__cap,
-  .mkt__cached {
+  .mkt__cap {
     transition: none;
   }
 

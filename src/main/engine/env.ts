@@ -74,6 +74,14 @@ function pathExists(p: string): boolean {
   }
 }
 
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true
+  } catch {
+    return false
+  }
+}
+
 function readJson(path: string): Record<string, any> | null {
   try {
     if (!existsSync(path)) return null
@@ -229,12 +237,12 @@ function resolveDshHome(): { home: string; from: string } {
   }
 
   for (const c of explicit) {
-    if (statSync(c.path, { throwIfNoEntry: false })?.isDirectory()) {
+    if (isDirectory(c.path)) {
       dshHomeCache = { home: c.path, from: c.from }
       return dshHomeCache
     }
   }
-  const guessed = guesses.find((c) => pathExists(join(c.path, 'profiles'))) ??
+  const guessed = guesses.find((c) => isDirectory(join(c.path, 'profiles'))) ??
     guesses.find((c) => looksLikeDshHome(c.path))
   if (guessed) {
     dshHomeCache = { home: guessed.path, from: guessed.from }

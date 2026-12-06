@@ -1,22 +1,8 @@
-/**
- * MarketTab —— 「插件市场」tab。
- *
- * 数据：marketList({ force })（主进程 market.ts 从 dsh-plugin-catalog 这个 npm 包里
- *       解出 plugins.json，8000+ 条，首次要几秒）
- * 呈现：宫格卡片；点卡片开详情（覆盖层）。安装动作全走 actions.installSpec，
- *       确认框由 store 统一弹，这里不绕过。
- * 图标：卡片只看目录的 icon 字段（带 loading="lazy"），加载失败立刻退成 monogram 首字母，
- *       不重试、不走主进程那套三级解析；本机装过的条目在详情里才交给 PluginIcon。
- *       任何情况都不会出现空洞。
- *
- * 目录有 8000+ 条，所以列表是**虚拟滚动（windowing）**：只把视口上下各一屏对应的那几十张卡
- * 挂进 DOM，剩下靠一个撑高的占位容器顶着滚动条。滚动时只换挂进来的那一段，
- * DOM 节点数封顶，不会随着往下滚越长越多。
- */
-
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { RefreshCw, Search, X } from 'lucide-react'
 import type { MarketEntry, MarketList, VersionOption } from '../../../shared/types'
-import { api, toMessage, useDebouncedValue } from '../api'
+import { toMessage } from '../api'
+import { bundledPreview, cachedMarket, marketMatches, marketNeedsRefresh, preloadMarket, refreshMarket, sortMarket, type MarketSort } from '../lib/marketCatalog'
 import { useConsole } from '../lib/store'
 import { marketSpecOf } from '../lib/marketSpec'
 import { EmptyState } from './EmptyState'
@@ -32,9 +18,8 @@ const MIN_COL_W = 200
 /** 量不到实际行高时的兜底（卡片 158 + 行间距 12） */
 const FALLBACK_ROW_H = 170
 
-type SortKey = 'stars' | 'downloads' | 'added'
-
-const SORTS: { key: SortKey; label: string; hint: string }[] = [
+const EMPTY_ENTRIES: MarketEntry[] = []
+const SORTS: { key: MarketSort; label: string; hint: string }[] = [
   { key: 'stars', label: '星标', hint: '按 GitHub 星标从多到少' },
   { key: 'downloads', label: '下载量', hint: '按 npm 下载量从多到少' },
   { key: 'added', label: '最近加入', hint: '按目录收录时间从新到旧' }
@@ -68,11 +53,6 @@ function descAlt(entry: MarketEntry): string {
 /** 分类显示名：中文优先，没有就退回 id */
 function labelOf(id: string, labels: Record<string, string>): string {
   return (labels['zh-CN'] ?? labels['zh'] ?? labels['en'] ?? Object.values(labels)[0] ?? '').trim() || id
-}
-
-/** null 排最后（配合降序排序用：拿 -1 当下界） */
-function num(v: number | null): number {
-  return typeof v === 'number' && Number.isFinite(v) ? v : -1
 }
 
 /** 89901 → 8.99 万；卡片位置小，用中文数量级更好读 */
@@ -381,7 +361,7 @@ function Monogram({ pkg, size }: { pkg: string; size: number }) {
 
 /** 声明地址挂了、或者热更新换了条目，都从「没图」重新开始 */
 type IconKind = 'declared' | 'probed' | 'avatar'
-function useEntryIcon(entry: MarketEntry): { src: string | null; kind: IconKind | null; onFailed: () => void } {
+function useEntryIcon(entry: MarketEntry, enabled = true): { src: string | null; kind: IconKind | null; onFailed: () => void } {
   const declared = httpUrl(entry.icon)
   const repo = repoOf(entry.url)
   const sub = subdirOf(entry)
@@ -394,7 +374,7 @@ function useEntryIcon(entry: MarketEntry): { src: string | null; kind: IconKind 
     setDeclaredFailed(false)
     setProbed(null)
     setAvatar(null)
-  }, [entry])
+  }, [declared, repo, sub, login])
 
   const showDeclared = Boolean(declared) && !declaredFailed
 
@@ -406,7 +386,7 @@ function useEntryIcon(entry: MarketEntry): { src: string | null; kind: IconKind 
    * 显示优先级始终是 声明 → 猜到的 → 头像，所以头像只是「先垫上」，真图标一到就换掉它。
    */
   useEffect(() => {
-    if (showDeclared) return
+    if (!enabled || showDeclared) return
     let alive = true
     if (login) {
       void (probeAvatar(login) ?? Promise.resolve(null)).then((face) => {
@@ -421,8 +401,9 @@ function useEntryIcon(entry: MarketEntry): { src: string | null; kind: IconKind 
     return () => {
       alive = false
     }
-  }, [showDeclared, repo, sub, login])
+  }, [enabled, showDeclared, repo, sub, login])
 
+  if (!enabled) return { src: null, kind: null, onFailed: () => {} }
   if (showDeclared) {
     return { src: declared, kind: 'declared', onFailed: () => setDeclaredFailed(true) }
   }
@@ -434,25 +415,26 @@ function useEntryIcon(entry: MarketEntry): { src: string | null; kind: IconKind 
 
 function CardIcon({ entry, size }: { entry: MarketEntry; size: number }) {
   const pkg = entry.npm ?? entry.name
-  const { src, onFailed } = useEntryIcon(entry)
-
-  if (!src) return <Monogram pkg={pkg} size={size} />
+  const ref = useRef<HTMLSpanElement>(null)
+  const [shown, setShown] = useState(false)
+  const { src, onFailed } = useEntryIcon(entry, shown)
+  useEffect(() => {
+    if (!ref.current) return
+    const observer = new IntersectionObserver(([hit]) => {
+      if (!hit?.isIntersecting) return
+      observer.disconnect()
+      setShown(true)
+    })
+    observer.observe(ref.current)
+    return () => observer.disconnect()
+  }, [])
 
   return (
-    <img
-      key={src}
-      className="mkt__icon mkt__icon--img"
-      src={src}
-      width={size}
-      height={size}
-      alt=""
-      aria-hidden="true"
-      draggable={false}
-      loading="lazy"
-      decoding="async"
-      referrerPolicy="no-referrer"
-      onError={onFailed}
-    />
+    <span ref={ref}>
+      {src ? <img key={src} className="mkt__icon mkt__icon--img" src={src} width={size} height={size}
+        alt="" draggable={false} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={onFailed} /> :
+        <Monogram pkg={pkg} size={size} />}
+    </span>
   )
 }
 
@@ -466,14 +448,14 @@ export interface MarketTabProps {
 export function MarketTab({ profile, onInstalled }: MarketTabProps) {
   const { state, actions } = useConsole()
 
-  const [list, setList] = useState<MarketList | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [list, setList] = useState(() => cachedMarket() ?? bundledPreview)
+  const [loading, setLoading] = useState(() => !cachedMarket())
   const [err, setErr] = useState<string | null>(null)
 
   const [query, setQuery] = useState('')
-  const debounced = useDebouncedValue(query.trim(), 200)
+  const search = useDeferredValue(query.trim())
   const [category, setCategory] = useState('all')
-  const [sort, setSort] = useState<SortKey>('stars')
+  const [sort, setSort] = useState<MarketSort>('stars')
 
   /**
    * 虚拟滚动（windowing）：8000+ 条不可能全进 DOM。
@@ -499,15 +481,14 @@ export function MarketTab({ profile, onInstalled }: MarketTabProps) {
 
   const busy = state.op !== null
 
-  const load = useCallback(async (force: boolean) => {
+  const load = useCallback(async () => {
     setLoading(true)
     setErr(null)
     try {
-      const res = await api().marketList(force ? { force: true } : undefined)
-      setList(res)
-      if (!res.ok) setErr(res.error ?? '插件目录拉取失败')
+      const res = await refreshMarket()
+      if (res.ok) setList(res)
+      setErr(res.error)
     } catch (e) {
-      setList(null)
       setErr(toMessage(e))
     } finally {
       setLoading(false)
@@ -515,7 +496,14 @@ export function MarketTab({ profile, onInstalled }: MarketTabProps) {
   }, [])
 
   useEffect(() => {
-    void load(false)
+    let active = true
+    void preloadMarket().then((local) => {
+      if (!active) return
+      if (local.ok) setList(local)
+      setLoading(false)
+      if (!local.ok || marketNeedsRefresh(local)) void load()
+    }).catch(() => { if (active) void load() })
+    return () => { active = false }
   }, [load])
 
   /** 当前 profile 真实装了的包名 → 版本（store 里的列表比目录自带的 installed 更贴近「现在」） */
@@ -530,37 +518,27 @@ export function MarketTab({ profile, onInstalled }: MarketTabProps) {
   const pkgOf = useCallback((entry: MarketEntry) => entry.npm ?? entry.name, [])
 
   const isInstalled = useCallback(
-    (entry: MarketEntry) => entry.installed || installedMap.has(pkgOf(entry).toLowerCase()),
+    (entry: MarketEntry) => installedMap.has(pkgOf(entry).toLowerCase()),
     [installedMap, pkgOf]
   )
 
   /** 本机已装的版本；没装过给 undefined（不要给 null —— null 是「确认没有」的意思） */
   const installedVersionOf = useCallback(
     (entry: MarketEntry): string | undefined => {
-      const v = installedMap.get(pkgOf(entry).toLowerCase())
-      return v ?? (entry.installed ? entry.version ?? undefined : undefined)
+      return installedMap.get(pkgOf(entry).toLowerCase()) ?? undefined
     },
     [installedMap, pkgOf]
   )
 
-  const all = list?.plugins ?? []
+  const all = list.plugins
+  const partial = list === bundledPreview
 
   const filtered = useMemo(() => {
-    const q = debounced.toLowerCase()
-    const out = all.filter((e) => {
-      if (category !== 'all' && !e.categories.includes(category)) return false
-      if (!q) return true
-      if (e.name.toLowerCase().includes(q)) return true
-      if ((e.npm ?? '').toLowerCase().includes(q)) return true
-      if (e.owner.toLowerCase().includes(q)) return true
-      return Object.values(e.description).some((v) => v.toLowerCase().includes(q))
-    })
-    const sorted = out.slice()
-    if (sort === 'added') sorted.sort((a, b) => b.added.localeCompare(a.added))
-    else if (sort === 'downloads') sorted.sort((a, b) => num(b.downloads) - num(a.downloads))
-    else sorted.sort((a, b) => num(b.stars) - num(a.stars))
-    return sorted
-  }, [all, debounced, category, sort])
+    const q = search.toLowerCase()
+    const ordered = sortMarket(all, sort)
+    return category === 'all' && !q ? ordered : ordered.filter((entry) =>
+      (category === 'all' || entry.categories.includes(category)) && marketMatches(entry, q))
+  }, [all, search, category, sort])
 
   /** 过滤 + 排序后剩下多少条（下面虚拟滚动就按这个数撑高度） */
   const count = filtered.length
@@ -670,7 +648,7 @@ export function MarketTab({ profile, onInstalled }: MarketTabProps) {
       if (delta < -4) scroller.scrollTop = Math.max(0, scroller.scrollTop + delta - 8)
     }
     setRange({ start: 0, end: PAGE, offset: 0 })
-  }, [debounced, category, sort, list])
+  }, [search, category, sort])
 
   /** 真正挂进 DOM 的只有这一段 */
   const visible = filtered.slice(range.start, range.end)
@@ -775,9 +753,7 @@ export function MarketTab({ profile, onInstalled }: MarketTabProps) {
     setOpen(entry)
   }
 
-  const cached = list?.cached === true
-  const categories = list?.categories ?? []
-  const total = list?.total ?? 0
+  const { categories, total } = list
   const catLabel = (id: string) => labelOf(id, categories.find((c) => c.id === id)?.labels ?? {})
 
   /* 详情里用得到的两份派生值：包名、本机已装版本（没装过是 undefined，不给 null） */
@@ -788,9 +764,7 @@ export function MarketTab({ profile, onInstalled }: MarketTabProps) {
     <div className="install__pane mkt">
       <div className="mkt__bar">
         <div className="mkt__search">
-          <span className="mkt__search-icon" aria-hidden="true">
-            ⌕
-          </span>
+          <Search className="mkt__search-icon" aria-hidden="true" size={16} />
           <input
             className="input mkt__input"
             type="search"
@@ -801,8 +775,8 @@ export function MarketTab({ profile, onInstalled }: MarketTabProps) {
             aria-label="在插件目录里搜索"
           />
           {query ? (
-            <button type="button" className="btn btn--ghost btn--sm mkt__clear" onClick={() => setQuery('')} title="清空搜索">
-              ✕
+            <button type="button" className="btn btn--ghost btn--sm mkt__clear" onClick={() => setQuery('')} aria-label="清空搜索" title="清空搜索">
+              <X size={15} />
             </button>
           ) : null}
         </div>
@@ -838,107 +812,37 @@ export function MarketTab({ profile, onInstalled }: MarketTabProps) {
           type="button"
           className="btn btn--ghost btn--sm mkt__refresh"
           disabled={loading}
-          onClick={() => void load(true)}
-          title="忽略本地缓存，重新从 npm 拉一份目录（可能要几秒）"
+          onClick={() => void load()}
+          title="联网刷新插件目录"
         >
-          {loading ? <span className="spinner spinner--sm" aria-hidden="true" /> : null}
-          重新拉取
+          {loading ? <span className="spinner spinner--sm" aria-hidden="true" /> : <RefreshCw size={14} />}
+          {loading ? '正在刷新' : '刷新目录'}
         </button>
       </div>
 
       <p className="mkt__status">
-        {list?.ok ? (
-          <>
-            <span>
-              共 <span className="mono">{total}</span> 条，筛出 <span className="mono">{filtered.length}</span> 条
-            </span>
-            <span className="mkt__dot" aria-hidden="true">
-              ·
-            </span>
-            <span>目录构建于 {list.updated || '未知时间'}</span>
-            <span className="mkt__dot" aria-hidden="true">
-              ·
-            </span>
-            <span>{list.source === 'origin' ? '来自官网插件清单' : '来自 npm 包 dsh-plugin-catalog'}</span>
-            {cached ? (
-              <>
-                <span className="mkt__dot" aria-hidden="true">
-                  ·
-                </span>
-                <span className="mkt__cached">用的是本地缓存 · 拉取于 {agoText(list.fetchedAt)}</span>
-              </>
-            ) : null}
-          </>
-        ) : (
-          <span>插件目录来自 npm 包 dsh-plugin-catalog，首次拉取要解一个好几兆的包，可能要几秒。</span>
-        )}
+        <span>{partial && (search || category !== 'all') ? '正在读取完整目录…' :
+          `共 ${total} 条${partial || filtered.length === total ? '' : `，筛出 ${filtered.length} 条`}`}</span>
+        <span className="mkt__dot" aria-hidden="true">·</span>
+        <span>目录日期 {list.updated || '未知'}</span>
+        <span className="mkt__dot" aria-hidden="true">·</span>
+        <span>{list.source === 'bundled' ? '内置目录' :
+          `${list.source === 'origin' ? '官网' : 'npm'} · ${agoText(list.fetchedAt)}同步`}</span>
       </p>
 
-      {list && list.warnings.length > 0 ? (
+      {err ? (
         <div className="banner banner--warn" role="status">
           <span aria-hidden="true">▲</span>
-          <span>{list.warnings.join('；')}</span>
+          <span title={list.warnings.join('\n') || err}>目录刷新失败，保留已显示的内容</span>
         </div>
       ) : null}
 
-      {loading && !list ? (
-        <>
-          <p className="mkt__loading-line" role="status">
-            <span className="spinner spinner--sm" aria-hidden="true" /> 正在拉插件目录…第一次要解一个好几兆的包，可能要几秒。
-          </p>
-          <ul className="mkt__grid" aria-hidden="true">
-            {Array.from({ length: 8 }).map((_, i) => (
-              <li className="mkt__card" key={i}>
-                <div className="mkt__card-face mkt__card-face--skeleton">
-                  <span className="skeleton skeleton--line" style={{ width: '34px', height: '34px' }} />
-                  <span className="skeleton skeleton--line" style={{ width: `${48 + (i % 3) * 14}%` }} />
-                  <span className="skeleton skeleton--line skeleton--sm" style={{ width: '88%' }} />
-                  <span className="skeleton skeleton--line skeleton--sm" style={{ width: '64%' }} />
-                </div>
-              </li>
-            ))}
-          </ul>
-        </>
-      ) : null}
-
-      {!loading && err ? (
-        <EmptyState
-          icon="⚠"
-          tone="danger"
-          title="没拿到插件目录"
-          hint={
-            <>
-              拉取时出错了，所以这份列表是空的。点下面的「重试」再拉一次；如果一直失败，去「设置 → 网络代理」确认
-              registry 能不能连上。
-            </>
-          }
-          footnote={err}
-          action={{ label: '重试', onClick: () => void load(true), primary: true }}
-          secondaryAction={{ label: '打开设置', onClick: actions.openSettings }}
-        />
-      ) : null}
-
-      {!loading && !err && list?.ok && all.length === 0 ? (
-        <EmptyState
-          icon="◍"
-          title="目录里现在一条插件都没有"
-          hint="拿到的清单是空的。过一会儿点「重新拉取」，或去设置里换一个 registry 再试。"
-          action={{ label: '重新拉取', onClick: () => void load(true), primary: true }}
-        />
-      ) : null}
-
-      {!loading && !err && all.length > 0 && filtered.length === 0 ? (
+      {!partial && filtered.length === 0 ? (
         <EmptyState
           compact
           icon="⌕"
-          title={debounced ? `没有匹配「${debounced}」的插件` : '这个分类下没有插件'}
-          hint={
-            debounced
-              ? `搜的是插件名、描述（含多语言）、作者和 npm 包名这三处；当前分类是「${
-                  category === 'all' ? '全部' : catLabel(category)
-                }」。换个词，或把分类切回「全部」。`
-              : '目录里这一分类没有条目，把分类切回「全部」再看看。'
-          }
+          title={search ? `没有匹配「${search}」的插件` : '这个分类下没有插件'}
+          action={{ label: '清空筛选', onClick: () => { setQuery(''); setCategory('all') } }}
         />
       ) : null}
 
@@ -1014,12 +918,6 @@ export function MarketTab({ profile, onInstalled }: MarketTabProps) {
             </ul>
           </div>
 
-          <div className="mkt__more">
-            <span className="mkt__more-count">
-              显示第 {range.start + 1}–{range.end} 个 / 共 {count} 个插件
-            </span>
-            <span className="mkt__more-done">往下滚就行，卡片会边滚边换</span>
-          </div>
         </>
       ) : null}
 

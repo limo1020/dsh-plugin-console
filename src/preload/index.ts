@@ -22,7 +22,7 @@ import type {
   RuntimeSourceInfo,
   VersionList,
   InstallPreview,
-  OpLogLine,
+  OpProgress,
   OpRequest,
   OpResult,
   ParsedSpec,
@@ -166,7 +166,7 @@ const api: DshConsoleApi = {
   windowClose: () => ipcRenderer.invoke(CH.windowClose) as Promise<void>,
   windowState: () => ipcRenderer.invoke(CH.windowState) as Promise<WindowState>,
 
-  onOpLog: (cb) => subscribe<OpLogLine>(EV.opLog, cb),
+  onOpProgress: (cb) => subscribe<OpProgress>(EV.opProgress, cb),
   onOpDone: (cb) => subscribe<OpResult>(EV.opDone, cb),
   onUpdateProgress: (cb) => subscribe<UpdateCheckProgress>(EV.updateProgress, cb),
   onWindowState: (cb) => subscribe<WindowState>(EV.windowState, cb),

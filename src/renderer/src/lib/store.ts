@@ -33,7 +33,7 @@ import type {
   ManifestExportResult,
   ManifestPreview,
   OpKind,
-  OpLogLine,
+  OpProgress,
   OpRequest,
   OpResult,
   PluginRecord,
@@ -46,9 +46,6 @@ import type {
 /* ------------------------------------------------------------------ *
  * 常量
  * ------------------------------------------------------------------ */
-
-/** 日志行上限：超过就从头砍，避免 pnpm 刷屏把内存吃光 */
-const MAX_LOGS = 4000
 
 /**
  * settings 还没取回来时的兜底。
@@ -91,16 +88,6 @@ export type ToastLevel = 'info' | 'success' | 'warn' | 'error'
  * 状态类型
  * ------------------------------------------------------------------ */
 
-export interface LogLine {
-  id: number
-  opId: string
-  at: number
-  channel: OpLogLine['channel']
-  text: string
-  /** 由 \r 产生的进度行：同一 op 的连续进度行会就地替换 */
-  progress: boolean
-}
-
 export interface ToastItem {
   id: number
   level: ToastLevel
@@ -128,8 +115,6 @@ export interface ConfirmRequest {
   confirmLabel: string
   cancelLabel?: string
   danger?: boolean
-  /** 非空时要求用户输入这段文字才能确认（卸载的两步确认、更新全部） */
-  requireText?: string | null
   /** 键值明细：会改哪些文件、装到哪个 profile、来源被归一化成什么 */
   kv?: ConfirmKV[]
   /** 附注：点下去之后会发生什么、要不要重启 DSH */
@@ -167,15 +152,17 @@ export interface UpdateProgressView {
 }
 
 export interface OpRunState {
-  /** 主进程真正分配 opId 前为 null，收到第一行日志后补上 */
+  /** 收到主进程分配的操作 ID 前为 null。 */
   opId: string | null
   kind: OpKind | null
   label: string
   startedAt: number
+  progress?: OpProgress
 }
 
 export interface CheckState {
   running: boolean
+  automatic: boolean
   done: number
   total: number
 }
@@ -253,7 +240,6 @@ export interface ConsoleState {
    */
   updates: Record<string, UpdateSnapshot>
 
-  logs: LogLine[]
   op: OpRunState | null
   lastResult: OpResult | null
 
@@ -286,7 +272,6 @@ const INITIAL_STATE: ConsoleState = {
   check: null,
   progress: null,
   updates: {},
-  logs: [],
   op: null,
   lastResult: null,
   confirm: null,
@@ -310,6 +295,7 @@ type Action =
   | { type: 'pluginsStart' }
   | { type: 'plugins'; value: PluginRecord[] }
   | { type: 'pluginsPatch'; value: PluginRecord[] }
+  | { type: 'updatesChecked'; value: Record<string, PluginRecord> }
   | { type: 'pluginsError'; message: string | null }
   | { type: 'deepBusy'; name: string | null }
   | { type: 'search'; value: string }
@@ -318,12 +304,11 @@ type Action =
   | { type: 'view'; value: ViewKey }
   | { type: 'select'; id: string | null }
   | { type: 'picks'; value: string[] }
-  | { type: 'checkStart'; total: number }
+  | { type: 'checkStart'; total: number; automatic: boolean }
   | { type: 'checkProgress'; value: UpdateCheckProgress }
   | { type: 'checkDone' }
-  | { type: 'log'; lines: LogLine[] }
-  | { type: 'logsClear' }
   | { type: 'opStart'; value: OpRunState }
+  | { type: 'opProgress'; value: OpProgress }
   | { type: 'opEnd'; value: OpResult | null }
   | { type: 'confirm'; value: ConfirmRequest | null }
   | { type: 'confirmBusy'; value: boolean }
@@ -331,31 +316,6 @@ type Action =
   | { type: 'warnDismiss' }
   | { type: 'toast'; value: ToastItem }
   | { type: 'toastDismiss'; id: number }
-
-let logSeq = 0
-
-/** OpLogLine → LogLine[]，处理多行与 \r 进度 */
-function toLogLines(raw: OpLogLine): LogLine[] {
-  const text = typeof raw.text === 'string' ? raw.text : String(raw.text ?? '')
-  const segments = text.split('\n')
-  const out: LogLine[] = []
-  for (let i = 0; i < segments.length; i += 1) {
-    const seg = segments[i] ?? ''
-    if (seg === '') continue
-    const hasCR = seg.includes('\r')
-    const cleaned = hasCR ? seg.slice(seg.lastIndexOf('\r') + 1) : seg
-    if (cleaned === '' && !hasCR) continue
-    out.push({
-      id: 0,
-      opId: raw.opId,
-      at: raw.at,
-      channel: raw.channel,
-      text: cleaned.replace(/\r/g, ''),
-      progress: hasCR
-    })
-  }
-  return out
-}
 
 /* ------------------------------------------------------------------ *
  * 更新结论的保管与缝合（见 UpdateSnapshot 上的说明）
@@ -605,18 +565,25 @@ function reducer(state: ConsoleState, action: Action): ConsoleState {
 
     case 'pluginsPatch': {
       const byId = new Map(state.plugins.map((p) => [p.id, p] as const))
-      /* 主进程刚给的记录里带着结论（checkUpdates 的返回）→ 顺便存进快照，
-       * 这样后续任何一次刷新都还能把它缝回来 */
-      let updates = state.updates
       for (const rec of action.value) {
         byId.set(rec.id, rec)
-        const snap = snapshotOf(rec)
-        if (snap) {
-          if (updates === state.updates) updates = { ...state.updates }
-          updates[rec.id] = snap
-        }
       }
-      return { ...state, plugins: Array.from(byId.values()), updates }
+      const woven = weaveUpdates(Array.from(byId.values()), state.updates, state.activeProfile)
+      return { ...state, ...woven }
+    }
+
+    case 'updatesChecked': {
+      const updates = { ...state.updates }
+      const plugins = state.plugins.map((plugin) => {
+        const checked = action.value[plugin.name]
+        if (!checked || checked.id !== plugin.id || checked.version !== plugin.version ||
+          checked.spec !== plugin.spec || checked.installed !== plugin.installed) return plugin
+        const snapshot = snapshotOf(checked)
+        if (!snapshot) return plugin
+        updates[plugin.id] = snapshot
+        return withSnapshot(plugin, snapshot)
+      })
+      return { ...state, plugins, updates }
     }
 
     case 'pluginsError':
@@ -657,7 +624,7 @@ function reducer(state: ConsoleState, action: Action): ConsoleState {
     case 'checkStart':
       return {
         ...state,
-        check: { running: true, done: 0, total: action.total },
+        check: { running: true, automatic: action.automatic, done: 0, total: action.total },
         progress: {
           profile: state.activeProfile ?? '',
           done: 0,
@@ -672,6 +639,7 @@ function reducer(state: ConsoleState, action: Action): ConsoleState {
 
     case 'checkProgress': {
       const p = action.value
+      if (state.activeProfile !== p.profile || !state.check?.running) return state
       const prev = state.progress
       const sameRun = prev && !prev.finished && prev.profile === p.profile
       const ok = (sameRun ? prev.ok : 0) + (p.result === 'ok' ? 1 : 0)
@@ -679,7 +647,7 @@ function reducer(state: ConsoleState, action: Action): ConsoleState {
       const skipped = (sameRun ? prev.skipped : 0) + (p.result === 'skipped' ? 1 : 0)
       return {
         ...state,
-        check: state.check ? { ...state.check, done: p.done, total: p.total } : { running: true, done: p.done, total: p.total },
+        check: { ...state.check, done: p.done, total: p.total },
         progress: {
           profile: p.profile,
           done: p.done,
@@ -700,40 +668,20 @@ function reducer(state: ConsoleState, action: Action): ConsoleState {
         progress: state.progress ? { ...state.progress, finished: true } : null
       }
 
-    case 'log': {
-      if (action.lines.length === 0) return state
-      let logs = state.logs
-      for (const line of action.lines) {
-        const last = logs.length > 0 ? logs[logs.length - 1] : undefined
-        const item: LogLine = { ...line, id: (logSeq += 1) }
-        if (line.progress && last && last.progress && last.opId === line.opId) {
-          logs = logs.slice(0, -1)
-        }
-        logs = logs.concat(item)
-      }
-      if (logs.length > MAX_LOGS) logs = logs.slice(logs.length - MAX_LOGS)
-      const firstOpId = action.lines[0]?.opId ?? null
-      const op =
-        state.op && state.op.opId === null && firstOpId ? { ...state.op, opId: firstOpId } : state.op
-      return { ...state, logs, op }
-    }
-
-    case 'logsClear':
-      return { ...state, logs: [] }
-
     case 'opStart':
-      /* 不再强制弹日志。用户原话：「每次点击更新之后就自动跳转到日志面板 很麻烦
-       * 我还要更新别的呢」—— 连续更新多个包时，每点一次就被拽到日志页一次，
-       * 还得切回列表再勾下一个。运行状态由 Toast 与列表行内状态自己汇报；
-       * 想看输出的人自己点侧栏「运行日志」。 */
       return { ...state, op: action.value, lastResult: null }
+
+    case 'opProgress':
+      if (!state.op || (state.op.opId && state.op.opId !== action.value.opId)) return state
+      return { ...state, op: { ...state.op, opId: action.value.opId, progress: action.value } }
 
     case 'opEnd': {
       const result = action.value
       /* 装 / 卸 / 升级之后，针对那个包的结论确实过时了：以主进程的 changes 为准作废，
        * 这是唯一权威的「清单变了」信号（渲染层没有单独的事件通道）。 */
       const updates = result ? dropChangedUpdates(state.updates, result.changes) : state.updates
-      return { ...state, op: null, lastResult: result ?? state.lastResult, updates }
+      const otherOp = state.op?.opId && result && state.op.opId !== result.opId
+      return { ...state, op: otherOp ? state.op : null, lastResult: result ?? state.lastResult, updates }
     }
 
     case 'confirm':
@@ -971,7 +919,6 @@ export interface ConsoleActions {
   select: (id: string | null) => void
   openSettings: () => void
   closeSettings: () => void
-  clearLogs: () => void
   dismissWarnings: () => void
   toast: (level: ToastLevel, title: string, detail?: string) => void
   dismissToast: (id: number) => void
@@ -1011,6 +958,10 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const stateRef = useRef(state)
   const pluginLoadSeq = useRef(0)
   const envLoadSeq = useRef(0)
+  const runningOp = useRef(false)
+  const mutationSeq = useRef(0)
+  const checkingUpdates = useRef(false)
+  const startupCheckStarted = useRef(false)
   stateRef.current = state
 
   const confirmResolver = useRef<((ok: boolean) => void) | null>(null)
@@ -1216,8 +1167,8 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     if (typeof window === 'undefined' || !window.dsh) return undefined
     const d = window.dsh
 
-    const offLog = d.onOpLog((raw) => {
-      dispatch({ type: 'log', lines: toLogLines(raw) })
+    const offOpProgress = d.onOpProgress((progress) => {
+      dispatch({ type: 'opProgress', value: progress })
     })
 
     const offDone = d.onOpDone((result) => {
@@ -1283,7 +1234,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     })
 
     return () => {
-      offLog()
+      offOpProgress()
       offDone()
       offProgress()
       offToast()
@@ -1310,18 +1261,24 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   )
 
   const checkUpdates = useCallback(
-    async (names?: string[]) => {
-      const profile = stateRef.current.activeProfile
+    async (names?: string[], automatic = false) => {
+      if (checkingUpdates.current || runningOp.current) return
+      const { activeProfile: profile, plugins } = stateRef.current
       if (!profile) {
-        toast('warn', '没有可检查的 profile')
+        if (!automatic) toast('warn', '没有可检查的 profile')
         return
       }
-      const total = names?.length ?? stateRef.current.plugins.length
-      dispatch({ type: 'checkStart', total })
+      if (automatic && startupCheckStarted.current) return
+      if (!names) startupCheckStarted.current = true
+      checkingUpdates.current = true
+      const generation = mutationSeq.current
+      dispatch({ type: 'checkStart', total: names?.length ?? plugins.length, automatic })
       try {
         const map = await api().checkUpdates(profile, names)
+        if (generation !== mutationSeq.current || profile !== stateRef.current.activeProfile) return
+        dispatch({ type: 'updatesChecked', value: map })
+        if (automatic) return
         const patched = Object.values(map)
-        if (patched.length > 0) dispatch({ type: 'pluginsPatch', value: patched })
         const failed = patched.filter(hasUpdateError).length
         const updatable = patched.filter((p) => p.updateAvailable).length
         if (failed > 0) {
@@ -1330,31 +1287,44 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
           toast('success', `更新检查完成`, `${updatable} 个可更新 / 共 ${patched.length} 个`)
         }
       } catch (err) {
-        toast('error', '检查更新失败', toMessage(err))
+        if (!automatic) toast('error', '检查更新失败', toMessage(err))
       } finally {
+        checkingUpdates.current = false
         dispatch({ type: 'checkDone' })
       }
     },
     [toast]
   )
 
+  const startupCheckReady = state.ready && !!state.activeProfile &&
+    !state.pluginsLoading && !state.check?.running && !state.op &&
+    state.plugins.some((plugin) => plugin.profile === state.activeProfile && plugin.installed)
+  useEffect(() => {
+    if (!startupCheckReady || startupCheckStarted.current) return
+    const timer = window.setTimeout(() => void checkUpdates(undefined, true), 200)
+    return () => window.clearTimeout(timer)
+  }, [startupCheckReady, state.activeProfile, checkUpdates])
+
   /* ----------------------------- 操作 ----------------------------- */
 
   const runOp = useCallback(
     async (req: OpRequest, label: string): Promise<OpResult | null> => {
+      if (runningOp.current) return null
+      runningOp.current = true
+      mutationSeq.current += 1
       dispatch({
         type: 'opStart',
         value: { opId: null, kind: req.kind, label, startedAt: Date.now() }
       })
       try {
-        const result = await api().runOp(req)
-        dispatch({ type: 'opEnd', value: result })
-        return result
+        return await api().runOp(req)
       } catch (err) {
         const message = toMessage(err)
         dispatch({ type: 'opEnd', value: null })
         toast('error', `${label} 失败`, message)
         return null
+      } finally {
+        runningOp.current = false
       }
     },
     [toast]
@@ -1398,75 +1368,36 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     [requestConfirm, runOp]
   )
 
-  const updateAll = useCallback(async () => {
+  const updateBatch = useCallback(async (selectedOnly: boolean) => {
+    if (runningOp.current) return
     const profile = stateRef.current.activeProfile
     if (!profile) return
-    const list = stateRef.current.plugins.filter((p) => p.updateAvailable)
+    const selected = new Set(stateRef.current.picks)
+    const list = stateRef.current.plugins.filter((p) =>
+      isUpdateTarget(p) && (!selectedOnly || selected.has(p.name)))
     const count = list.length
     if (count === 0) {
-      toast('info', '没有可更新的插件')
+      toast('info', selectedOnly ? '勾选项中没有可更新的插件' : '没有可更新的插件')
       return
     }
-    /* 这一批名字和版本要一起发下去：主进程直接拿它当执行名单，
-     * 确认弹窗里列了几个、执行的就是几个，两边不再各算一套。
-     * （以前只发 kind + profile，主进程自己去磁盘清单里找「可更新的」，
-     *  而磁盘清单的 updateAvailable 恒为 false → 永远回一句「没有可更新的插件」。） */
+    const label = selectedOnly ? '更新选中' : '更新全部'
     const targets = list.map((p) => p.name)
     requestConfirm({
-      title: `更新 ${count} 个包？`,
-      message: `会把 profile「${profile}」里这 ${count} 个可更新的包升到最新版，逐个跑 pnpm。`,
+      title: `更新 ${count} 个插件？`,
+      message: `将更新 ${profile} 中的以下插件。`,
       bullets: updateConfirmBullets(list),
-      notes: [
-        '会修改 profile 的 package.json，装完需要重启 DSH 才会加载新版本。',
-        '任何一个包的新版本如果与当前 dsh 运行时不兼容，官方通道会拒绝安装并回滚，profile 不会被改坏。'
-      ],
-      confirmLabel: '更新全部',
-      requireText: '更新',
+      notes: ['更新完成后，重启 DSH 以加载新版本。'],
+      confirmLabel: label,
       onConfirm: () =>
         void runOp(
           { kind: 'update-all', profile, targets, versions: updateVersions(list), specs: updateSpecs(list) },
-          `更新全部（${count} 个）`
+          `${label}（${count} 个）`
         )
     })
   }, [requestConfirm, runOp, toast])
 
-  /**
-   * 批量更新「勾选的那几个」。
-   *
-   * 和 updateAll 同构，唯一区别是目标来自 state.picks（用户一个一个勾出来的那些），
-   * 而不是「所有可更新的」—— 用户挑着更新的需求就落在这里。
-   */
-  const updateSelected = useCallback(async () => {
-    const profile = stateRef.current.activeProfile
-    if (!profile) return
-    const picks = stateRef.current.picks
-    /* 按 picks 从当前清单里取记录：勾选可能横跨多个筛选（勾完再切到别的筛选），
-     * 所以不能只用 visible —— 否则「界面上勾了 3 个」会被筛掉一部分变成更新 1 个。
-     * 清单里已经不存在的包同时从「弹窗」和「目标」两边消失，两边依然一致。 */
-    const list = stateRef.current.plugins.filter((p) => picks.includes(p.name))
-    if (list.length === 0) {
-      toast('info', '先在列表里勾选要更新的插件')
-      return
-    }
-    const count = list.length
-    const targets = list.map((p) => p.name)
-    requestConfirm({
-      title: `更新选中的 ${count} 个包？`,
-      message: `会把 profile「${profile}」里勾选的这 ${count} 个包升到「最新版本」那一列显示的版本。`,
-      bullets: updateConfirmBullets(list),
-      notes: [
-        '会修改 profile 的 package.json，装完需要重启 DSH 才会加载新版本。',
-        '任何一个包的新版本如果与当前 dsh 运行时不兼容，官方通道会拒绝安装并回滚，profile 不会被改坏。'
-      ],
-      confirmLabel: '更新选中',
-      requireText: '更新',
-      onConfirm: () =>
-        void runOp(
-          { kind: 'update-all', profile, targets, versions: updateVersions(list), specs: updateSpecs(list) },
-          `更新选中（${count} 个）`
-        )
-    })
-  }, [requestConfirm, runOp, toast])
+  const updateAll = useCallback(() => updateBatch(false), [updateBatch])
+  const updateSelected = useCallback(() => updateBatch(true), [updateBatch])
 
   /**
    * 勾选池按 picks 取记录（三个批量操作共用）。
@@ -1574,15 +1505,11 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     }
     requestConfirm({
       title: `卸载选中的 ${targets.length} 个包？`,
-      message: `把下面这些包从 profile「${profile}」的依赖里真正移除（逐个跑 pnpm remove），文件会从 node_modules 删除。`,
+      message: `从配置「${profile}」卸载以下插件。`,
       bullets: batchBullets(targets),
-      notes: [
-        '此操作不可撤销；profile 的 package.json 每一步都有备份，但卸掉的包要装回来得重新下载。',
-        'link / workspace 来源的包只解链，本地源码目录不受影响。'
-      ],
+      notes: ['重启 DSH 后生效。本地链接的插件只会解除链接。'],
       confirmLabel: '卸载选中',
       danger: true,
-      requireText: '卸载',
       onConfirm: () => void runBatch(profile, targets, 'uninstall')
     })
   }, [requestConfirm, toast])
@@ -1608,24 +1535,19 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
 
   const uninstall = useCallback(
     async (rec: PluginRecord) => {
-      const bullets = [
-        `当前版本：${rec.version ?? '（本地 link，无版本号）'}`,
-        rec.inBundles
-          ? `会从 dsh.profile.bundles 的下标 [${rec.bundleIndex}] 中摘掉`
-          : '不在 bundles 名单里，不会影响加载层',
-        rec.hasServer ? '该包声明了服务端插件，卸载后它的能力立即消失' : '该包只做前端注入',
-        'node_modules 里的目录会被 pnpm 移除，本地源码目录不受影响'
-      ]
-      if (!rec.removable) {
-        bullets.push('注意：主进程判定该包不可卸载（官方内置或被其他包依赖），执行大概率失败')
-      }
+      if (!rec.removable || runningOp.current) return
       const ok = await askConfirm({
-        title: `卸载 ${rec.name}`,
-        message: `把 ${rec.name} 从 profile「${rec.profile}」的依赖里移除。此操作会真的调用 pnpm remove。`,
-        bullets,
+        title: '卸载插件？',
+        message: rec.name,
+        kv: [
+          { key: '当前配置', value: rec.profile },
+          { key: '当前版本', value: rec.version ?? '—', mono: true }
+        ],
+        notes: [rec.sourceKind === 'link' || rec.sourceKind === 'workspace'
+          ? '解除本地插件链接，重启 DSH 后生效。'
+          : '从当前配置移除插件，重启 DSH 后生效。'],
         confirmLabel: '确认卸载',
-        danger: true,
-        requireText: rec.name
+        danger: true
       })
       if (!ok) return
       await runOp(
@@ -1897,14 +1819,13 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
         const next = await api().settingsSet(patch)
         dispatch({ type: 'settings', value: next })
         toast('success', '设置已保存')
-        await refreshEnv()
         return true
       } catch (err) {
         toast('error', '保存设置失败', toMessage(err))
         return false
       }
     },
-    [refreshEnv, toast]
+    [toast]
   )
 
   const actions = useMemo<ConsoleActions>(
@@ -1946,7 +1867,6 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       select: (id: string | null) => dispatch({ type: 'select', id }),
       openSettings: () => dispatch({ type: 'settingsOpen', value: true }),
       closeSettings: () => dispatch({ type: 'settingsOpen', value: false }),
-      clearLogs: () => dispatch({ type: 'logsClear' }),
       dismissWarnings: () => dispatch({ type: 'warnDismiss' }),
       toast,
       dismissToast,

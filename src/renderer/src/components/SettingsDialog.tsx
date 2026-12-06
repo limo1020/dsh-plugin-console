@@ -101,6 +101,7 @@ export function SettingsDialog() {
 
   /** 重新检测的结论。只进界面与草稿，**不写盘** —— 这一页是草稿 + 保存的模型 */
   const [redetected, setRedetected] = useState<RuntimeInfo | null>(null)
+  const detected = redetected ?? state.runtime
   const [redetecting, setRedetecting] = useState(false)
   const [redetectError, setRedetectError] = useState<string | null>(null)
   const [diagOpen, setDiagOpen] = useState(false)
@@ -527,9 +528,7 @@ export function SettingsDialog() {
                 </button>
               </div>
               <span className="field__hint">
-                留空就自动探测（当前 {state.runtime?.installRoot ?? "未探测到"}）。
-                这一栏<strong>不影响装插件</strong>，只决定「启动 / 退出 DSH」两个按钮能不能用。
-                不确定目录结构就直接点「选程序文件…」—— 认得 DeepSeek Harness.exe 就够了。
+                留空时自动寻找 DSH 桌面端。
               </span>
               {pickedExe ? (
                 <span className="field__hint field__hint--ok">
@@ -574,44 +573,44 @@ export function SettingsDialog() {
             ) : null}
 
             {/* 检测结论就地读：四行就是用户真正要判断的东西，别塞进 toast 里一闪而过 */}
-            {redetected ? (
+            {detected ? (
               <div className="envset__summary">
                 <p className="envset__line">
                   <span className="envset__line-key">安装根</span>
                   <span
                     className={`envset__line-val mono selectable${
-                      redetected.installRoot ? '' : ' envset__line-val--miss'
+                      detected.installRoot ? '' : ' envset__line-val--miss'
                     }`}
                   >
-                    {redetected.installRoot ?? '未找到'}
+                    {detected.installRoot ?? '未找到'}
                   </span>
-                  {redetected.installRootFrom ? (
-                    <span className="envset__line-from">（来自：{redetected.installRootFrom}）</span>
+                  {detected.installRootFrom ? (
+                    <span className="envset__line-from">（{detected.installRootFrom}）</span>
                   ) : null}
                 </p>
                 <p className="envset__line">
                   <span className="envset__line-key">DSH_HOME</span>
-                  <span className="envset__line-val mono selectable">{redetected.dshHome}</span>
-                  {redetected.dshHomeFrom ? (
-                    <span className="envset__line-from">（来自：{redetected.dshHomeFrom}）</span>
+                  <span className="envset__line-val mono selectable">{detected.dshHome}</span>
+                  {detected.dshHomeFrom ? (
+                    <span className="envset__line-from">（{detected.dshHomeFrom}）</span>
                   ) : null}
                 </p>
                 <p className="envset__line">
                   <span className="envset__line-key">Node</span>
                   <span
-                    className={`envset__line-val mono${nodeLabel(redetected) ? '' : ' envset__line-val--miss'}`}
+                    className={`envset__line-val mono${nodeLabel(detected) ? '' : ' envset__line-val--miss'}`}
                   >
-                    {nodeLabel(redetected) ?? '未找到'}
+                    {nodeLabel(detected) ?? '未找到'}
                   </span>
                 </p>
                 <p className="envset__line">
                   <span className="envset__line-key">pnpm</span>
                   <span
                     className={`envset__line-val mono${
-                      redetected.pnpmVersion ? '' : ' envset__line-val--miss'
+                      detected.pnpmVersion ? '' : ' envset__line-val--miss'
                     }`}
                   >
-                    {redetected.pnpmVersion ?? '未找到'}
+                    {detected.pnpmVersion ?? '未找到'}
                   </span>
                 </p>
               </div>

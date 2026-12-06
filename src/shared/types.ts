@@ -126,8 +126,7 @@ export interface PluginRecord {
   description: string | null
   /**
    * 插件市场目录里的中文简介（catalogZh 那一层补的）。
-   * 只在目录已经抓到本地时才有值（首次运行 / 没进过市场页就是 null），
-   * 而且只覆盖「目录里有这一条」的包 —— 本地自己写的插件目录里没有，仍是 null。
+   * 仅覆盖本地目录快照包含的包。
    * 界面上的用法是 `descZh ?? description`：有中文就用中文。
    */
   descZh: string | null
@@ -323,6 +322,13 @@ export interface OpLogLine {
   at: number
   channel: 'stdout' | 'stderr' | 'system'
   text: string
+}
+
+export interface OpProgress {
+  opId: string
+  phase: 'preparing' | 'installing' | 'verifying'
+  packages?: number
+  counts?: Partial<Record<'resolved' | 'reused' | 'downloaded' | 'added', number>>
 }
 
 export type ActivitySource = 'app' | 'environment' | 'network' | 'updates' | 'operations'
@@ -667,12 +673,19 @@ export interface MarketList {
   categories: MarketCategory[]
   plugins: MarketEntry[]
   /** 数据实际从哪来的，界面上要能说清 */
-  source: 'npm-package' | 'origin' | null
+  source: 'npm-package' | 'origin' | 'bundled' | null
   /** 是否走了磁盘缓存 */
   cached: boolean
   fetchedAt: number
+  needsRefresh: boolean
   warnings: string[]
   error: string | null
+}
+
+export interface MarketListOptions {
+  force?: boolean
+  catalogOnly?: boolean
+  profile?: string
 }
 
 /* ───────────────────────── 插件图集（README 截图） ───────────────────────── */

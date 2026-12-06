@@ -16,13 +16,14 @@ import type {
   ManifestPreview,
   PluginIconResult,
   MarketList,
+  MarketListOptions,
   GalleryResult,
   ProxyTestResult,
   VersionList,
   InstallPreview,
   OpRequest,
   OpResult,
-  OpLogLine,
+  OpProgress,
   NetHealth,
   ParsedSpec,
   PluginRecord,
@@ -113,7 +114,7 @@ export const CH = {
 export const EV = {
   activity: 'ev:activity',
   netHealthChanged: 'ev:net-health-changed',
-  opLog: 'ev:op-log',
+  opProgress: 'ev:op-progress',
   opDone: 'ev:op-done',
   updateProgress: 'ev:update-progress',
   windowState: 'ev:window-state',
@@ -320,13 +321,13 @@ export interface DshConsoleApi {
   windowClose(): Promise<void>
   windowState(): Promise<WindowState>
 
-  onOpLog(cb: (line: OpLogLine) => void): () => void
+  onOpProgress(cb: (progress: OpProgress) => void): () => void
   onOpDone(cb: (result: OpResult) => void): () => void
   onUpdateProgress(cb: (p: UpdateCheckProgress) => void): () => void
   onWindowState(cb: (s: WindowState) => void): () => void
   onToast(cb: (t: ToastPayload) => void): () => void
   /** 拉插件市场目录（默认走磁盘缓存，force 强制重拉） */
-  marketList(opts?: { force?: boolean }): Promise<MarketList>
+  marketList(opts?: MarketListOptions): Promise<MarketList>
   /** 找这个插件 README 里的截图，取好字节以 data URL 返回 */
   pluginGallery(profile: string, name: string): Promise<GalleryResult>
   onDshStatus(cb: (s: DshStatus) => void): () => void

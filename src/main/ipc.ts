@@ -6,7 +6,9 @@ import type {
   AppSettings,
   DshStatus,
   FontsWriteInput,
+  MarketListOptions,
   OpLogLine,
+  OpProgress,
   OpRequest,
   ProvisionProgress,
   RuntimeInfo,
@@ -16,7 +18,7 @@ import type {
 } from '../shared/types'
 
 import * as env from './engine/env'
-import * as catalogZh from './engine/catalogZh'
+import { annotateDescriptions } from './engine/catalogZh'
 import * as inventory from './engine/inventory'
 import * as updates from './engine/updates'
 import * as spec from './engine/spec'
@@ -227,21 +229,18 @@ export function registerIpc(): void {
   ipcMain.handle(CH.profiles, async () => inventory.listProfiles())
 
 
-  /*
-   * 出 IPC 之前补一次目录中文简介：
-   * 已装列表与搜索结果里的简介本来都是包自己 / npm 给的英文，用户看不懂就等于没有。
-   * 这一层只读本地目录缓存（不联网、不阻塞 —— 目录从没抓过就整层跳过），
-   * 所以放在出口做，而不是塞进 inventory / net 里让它们依赖「市场页有没有抓过目录」。
-   */
-  ipcMain.handle(CH.plugins, async (_e, profile: string, opts?: { deep?: boolean }) =>
-    catalogZh.annotatePlugins(await inventory.listPlugins(profile, opts))
-  )
+  ipcMain.handle(CH.plugins, async (_e, profile: string, opts?: { deep?: boolean }) => {
+    void market.localCatalog()
+    return annotateDescriptions(await inventory.listPlugins(profile, opts))
+  })
 
   /* ---------------- 更新检查 ---------------- */
 
   ipcMain.handle(CH.checkUpdates, async (_e, profile: string, names?: string[]) => {
     const runId = `check-${Date.now()}-${++opSeq}`
-    return updates.checkUpdates(profile, names, (p: UpdateCheckProgress) => broadcast(EV.updateProgress, p), runId)
+    const result = await updates.checkUpdates(profile, names, (p: UpdateCheckProgress) => broadcast(EV.updateProgress, p), runId)
+    await annotateDescriptions(Object.values(result))
+    return result
   })
 
   ipcMain.handle(CH.registryLookup, async (_e, _profile: string, name: string) =>
@@ -249,7 +248,7 @@ export function registerIpc(): void {
   )
 
   ipcMain.handle(CH.registrySearch, async (_e, query: string, limit?: number) =>
-    catalogZh.annotateHits(await net.npmSearch(query, limit ?? 25))
+    annotateDescriptions(await net.npmSearch(query, limit ?? 25))
   )
 
   /* ---------------- 来源解析 ---------------- */
@@ -272,8 +271,8 @@ export function registerIpc(): void {
       opId,
       onLog: (line: OpLogLine) => {
         activity('operations', line.channel === 'stderr' ? 'warn' : 'info', line.text, { runId: opId, at: line.at })
-        broadcast(EV.opLog, line)
-      }
+      },
+      onProgress: (progress: OpProgress) => broadcast(EV.opProgress, progress)
     }
     const result = await ops.runOp(req, hooks)
     activity('operations', result.ok ? 'info' : result.partial ? 'warn' : 'error',
@@ -398,7 +397,7 @@ export function registerIpc(): void {
 
   /* ---------------- 插件市场（dshmarket 目录） ---------------- */
 
-  ipcMain.handle(CH.marketList, async (_e, opts?: { force?: boolean }) => market.marketList(opts))
+  ipcMain.handle(CH.marketList, async (_e, opts?: MarketListOptions) => market.marketList(opts))
 
   /* ---------------- 插件图集（README 截图） ---------------- */
 

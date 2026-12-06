@@ -11,6 +11,7 @@ import type { InstallPreview, ManifestPreview, SearchHit, VersionOption } from '
 import { api, toMessage, useDebouncedValue } from '../api'
 import { useConsole, type InstallConfirmHint } from '../lib/store'
 import { hitDesc } from '../lib/desc'
+import { preloadMarket } from '../lib/marketCatalog'
 import { EmptyState } from './EmptyState'
 import { envRedetectFn, pickDirectoryFn, pickedIsValid, wrongPickMessage } from './EnvDiagnostics'
 import { MarketTab } from './MarketTab'
@@ -40,7 +41,7 @@ const TABS: { key: Tab; label: string; hint: string }[] = [
   { key: 'search', label: '搜索 npm', hint: '按关键词搜 registry，命中直接装' },
   { key: 'manual', label: '手动 spec', hint: '任意 pnpm spec，跳过预检' },
   { key: 'manifest', label: '导入清单', hint: '选一份导出的清单 JSON，批量装回来（装之前给预览和确认）' },
-  { key: 'market', label: '插件市场', hint: 'dshmarket 的插件目录，3000+ 条；按分类 / 星标 / 下载量挑，点安装直接装' }
+  { key: 'market', label: '插件市场', hint: '浏览社区插件目录' }
 ]
 
 export function InstallPanel() {
@@ -50,6 +51,7 @@ export function InstallPanel() {
 
   const profile = state.activeProfile
   const busy = state.op !== null
+  useEffect(() => { if (profile) void preloadMarket().catch(() => {}) }, [profile])
 
   /** 左右方向键在 tab 之间挪焦点并激活（WAI-ARIA tabs 的常规键盘行为） */
   const onTabKey = (e: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {

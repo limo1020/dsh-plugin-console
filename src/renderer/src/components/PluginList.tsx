@@ -3,14 +3,14 @@ import { Download, Layers3, Plus, RefreshCw, RotateCw, X } from 'lucide-react'
 import { FILTERS, isUpdateTarget, useConsole } from '../lib/store'
 import { percentOf } from '../lib/format'
 import { EmptyState } from './EmptyState'
-import { GapStrip } from './GapStrip'
+import { GapStrip, loadsAfterRestart } from './GapStrip'
 import { PluginRow } from './PluginRow'
 
 export function PluginList() {
   const { state, actions, visible, counts } = useConsole()
   const [exporting, setExporting] = useState(false)
   const installed = state.plugins.filter((plugin) => plugin.installed && !plugin.builtin)
-  const loaded = installed.filter((plugin) => plugin.inBundles && !plugin.disabled).length
+  const loaded = installed.filter(loadsAfterRestart).length
   const canExport = installed.some((plugin) => plugin.removable &&
     !['link', 'file', 'workspace'].includes(plugin.sourceKind))
   const busy = state.op !== null
@@ -41,19 +41,19 @@ export function PluginList() {
       </header>
 
       {installed.length ? (
-        <section className="load-overview" aria-label="插件加载配置">
+        <section className="load-overview" aria-label="重启后加载的已安装插件">
           <div className="load-overview__readout">
-            <span className="load-overview__label"><Layers3 size={15} strokeWidth={1.65} /> 加载配置</span>
+            <span className="load-overview__label"><Layers3 size={15} strokeWidth={1.65} /> 重启后加载</span>
             <strong className="load-overview__value mono">{loaded}<span> / {installed.length}</span></strong>
           </div>
           <div className="load-overview__graph">
-            <GapStrip plugins={installed} error={state.pluginsError} onPick={(rec) => {
+            <GapStrip plugins={installed} onPick={(rec) => {
               actions.setSearch('')
               actions.setFilter('all')
               actions.select(rec.id)
             }} />
             <div className="load-overview__legend">
-              <span>{loaded} 已纳入</span><span>{installed.length - loaded} 未纳入或停用</span>
+              <span>实心 · 将加载 {loaded}</span><span>空心 · 不加载 {installed.length - loaded}</span>
             </div>
           </div>
         </section>
@@ -69,12 +69,12 @@ export function PluginList() {
           ))}
         </nav>
         <div className="library-tools">
-          <button type="button" className="btn btn--sm" disabled={checking || !state.plugins.length}
+          <button type="button" className="btn btn--sm" disabled={busy || checking || !state.plugins.length}
             onClick={() => void actions.checkUpdates()}>
             {checking ? <span className="spinner spinner--sm" /> : <RefreshCw size={14} />}
-            {checking ? '检查中…' : '检查更新'}
+            {checking ? (state.check?.automatic ? '自动检查中…' : '检查中…') : '检查更新'}
           </button>
-          {counts.updatable ? <button type="button" className="btn btn--sm" disabled={busy}
+          {counts.updatable ? <button type="button" className="btn btn--sm" disabled={busy || checking}
             onClick={() => void actions.updateAll()}>更新全部</button> : null}
           <button type="button" className="icon-btn" onClick={() => void actions.loadPlugins()}
             title="刷新插件列表" aria-label="刷新插件列表" disabled={state.pluginsLoading || !state.activeProfile}>
@@ -98,7 +98,7 @@ export function PluginList() {
       {selected.length ? (
         <div className="library-batch">
           <span>已选 {selected.length} 项</span>
-          <button type="button" className="btn btn--sm" disabled={busy || !selected.some(isUpdateTarget)}
+          <button type="button" className="btn btn--sm" disabled={busy || checking || !selected.some(isUpdateTarget)}
             onClick={() => void actions.updateSelected()}>更新</button>
           <button type="button" className="btn btn--sm" disabled={busy || !selected.some((p) => p.disabled)}
             onClick={() => void actions.enableSelected()}>启用</button>
@@ -157,7 +157,6 @@ export function PluginList() {
           <label className="plist__builtin"><input type="checkbox" checked={state.showBuiltinLayer}
             onChange={(event) => actions.setShowBuiltinLayer(event.target.checked)} /> 包含官方内置</label>
         ) : null}
-        {state.op ? <button type="button" className="link-btn truncate" onClick={() => actions.setView('logs')}>{state.op.label}</button> : null}
       </footer>
     </section>
   )
