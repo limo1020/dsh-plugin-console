@@ -943,6 +943,8 @@ function resolveNodePath(steps?: DiscoveryStep[]): string | null {
     if (!installRoot) {
       log.add('运行时', '', false, '跳过「安装目录随包 node」：还没找到安装目录')
     } else {
+      probe('运行时', join(installRoot, 'resources', 'runtime', 'primary-runtime', 'dependencies', 'node', 'bin', exe),
+        'DSH 桌面端主运行时')
       for (const sub of SCRIPT_ROOT_SUBPATHS) {
         if (found) break
         const hit = findNodeUnder(join(installRoot, sub), 4, deadline)

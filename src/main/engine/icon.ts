@@ -5,7 +5,7 @@
  *  1. 三级按「可靠性」排序：本地包内文件 → npm registry 元数据推出的 GitHub 仓库 → 本地 package.json 推出的 GitHub 仓库。
  *     任何一级命中就立刻返回，不再往下试。
  *  2. 本模块**永不抛异常**：所有失败都折成 { ok:false, error:'<中文原因>' }，让渲染层用 monogram 兜底。
- *  3. 模块级内存缓存（key = `${profile}\u0000${name}`，上限 200 条）+ 并发去重（同一个 key 共用一个在飞 Promise），
+ *  3. 模块级内存缓存（按 profile、包名和读取范围区分，上限 200 条）+ 并发去重，
  *     列表里 31 个插件同时 mount 也不会打出 31 份重复请求。
  *  4. 只认白名单扩展名、单张 ≤ 512 KB；超限直接放弃并报错，绝不截断。
  *
@@ -117,8 +117,8 @@ function releaseSlot(): void {
   }
 }
 
-function cacheKey(profile: string, name: string): string {
-  return `${profile}\u0000${name}`
+function cacheKey(profile: string, name: string, localOnly: boolean): string {
+  return `${profile}\u0000${name}\u0000${localOnly ? 'local' : 'all'}`
 }
 
 /** 写缓存；超过上限删最早插入的（Map 保持插入顺序） */
@@ -494,7 +494,7 @@ async function tryGithub(
  * ------------------------------------------------------------------ */
 
 /** 三级降级的真实实现 */
-async function resolveIcon(cleanProfile: string, cleanName: string): Promise<PluginIconResult> {
+async function resolveIcon(cleanProfile: string, cleanName: string, localOnly: boolean): Promise<PluginIconResult> {
   const nodeModulesDir = join(getProfileDir(cleanProfile), 'node_modules')
   const pkgDir = resolve(nodeModulesDir, cleanName)
 
@@ -520,6 +520,7 @@ async function resolveIcon(cleanProfile: string, cleanName: string): Promise<Plu
   notes.push(...local.notes)
   if (local.result) return local.result
   if (local.hardError) return fail(cleanName, local.hardError)
+  if (localOnly) return fail(cleanName, '没找到这个插件的包内图标')
 
   /* ---- 第 2 级：npm registry 元数据 → GitHub 仓库 ---- */
   const seen = new Set<string>()
@@ -559,13 +560,14 @@ async function resolveIcon(cleanProfile: string, cleanName: string): Promise<Plu
  *
  * @param profile profile 名（如 desktop）
  * @param name    包名（如 dsh-context / @liustack/modsearch）
+ * @param localOnly 只读取包内图标
  */
-export function pluginIcon(profile: string, name: string): Promise<PluginIconResult> {
+export function pluginIcon(profile: string, name: string, localOnly = false): Promise<PluginIconResult> {
   const cleanName = typeof name === 'string' ? name.trim() : ''
   const cleanProfile = typeof profile === 'string' ? profile.trim() : ''
   if (!cleanName) return Promise.resolve(fail(cleanName, '包名为空，无法解析图标'))
 
-  const key = cacheKey(cleanProfile, cleanName)
+  const key = cacheKey(cleanProfile, cleanName, localOnly)
 
   const cached = cache.get(key)
   if (cached) return Promise.resolve({ ...cached })
@@ -576,7 +578,7 @@ export function pluginIcon(profile: string, name: string): Promise<PluginIconRes
   const task = (async (): Promise<PluginIconResult> => {
     await acquireSlot()
     try {
-      const out = await resolveIcon(cleanProfile, cleanName)
+      const out = await resolveIcon(cleanProfile, cleanName, localOnly)
       remember(key, out)
       return out
     } catch (e) {

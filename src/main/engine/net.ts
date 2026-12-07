@@ -112,7 +112,7 @@ function fetchAuthenticated(
   signal: AbortSignal
 ): Promise<Response> {
   return new Promise((resolve, reject) => {
-    const request = net.request({ url, session: client, method: 'GET', redirect: 'follow' })
+    const request = net.request({ url, session: client, method: 'GET', redirect: init.redirect ?? 'follow' })
     new Headers(init.headers).forEach((value, key) => request.setHeader(key, value))
     const abort = () => {
       request.abort()

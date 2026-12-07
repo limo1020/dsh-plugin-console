@@ -21,8 +21,17 @@ import {
 } from 'react'
 
 import { api, toMessage } from '../api'
+import { supportsFailureDiagnosis } from './failure-diagnosis'
 import type { previewUpdateRows } from './update-feedback'
 import { createPluginUpdateActions } from './plugin-update-actions'
+import { createLocalInstallQueue, queueCandidate, sameQueueProfile, type QueueCandidate } from './local-install-queue'
+import { readUpdateReminders, reminderRows } from './update-reminders'
+import { markStartup } from './startup-timings'
+import { declaredDisableImpact, disableImpactNotice } from './disable-impact'
+import {
+  DEFAULT_PLUGIN_VIEW, isLocalPluginSource, localPreferencesStorage, readPluginView, savePluginView,
+  type FilterKey, type PluginViewPreferences
+} from './plugin-view-preferences'
 import {
   createForegroundRefresh, installationOf, reconcileForegroundInventory, sameInstallation, summarizeInventoryChanges,
   type PluginInstallation
@@ -36,6 +45,7 @@ import { requestEnvFocus } from '../components/EnvDiagnostics'
 import type {
   AppSettings,
   DshActionResult,
+  InstallPreview,
   ManifestExportResult,
   ManifestPreview,
   OpKind,
@@ -68,7 +78,7 @@ export const FALLBACK_SETTINGS: AppSettings = {
 /** 确认弹窗里明细列表最多列几条，多出来的折成「…等 N 个」 */
 const CONFIRM_LIST_MAX = 12
 
-export type FilterKey = 'all' | 'updatable' | 'disabled' | 'thirdparty' | 'builtin'
+export type { FilterKey } from './plugin-view-preferences'
 
 export interface FilterMeta {
   key: FilterKey
@@ -81,6 +91,7 @@ export const FILTERS: FilterMeta[] = [
   { key: 'updatable', label: '可更新', hint: '远端有新版本 / 新提交' },
   { key: 'disabled', label: '已停用', hint: '在依赖里，但被移出了 bundles' },
   { key: 'thirdparty', label: '第三方', hint: '非 @deepseek-ai 官方包' },
+  { key: 'local', label: '本地', hint: '通过 link、file 或 workspace 引用的插件' },
   { key: 'builtin', label: '官方内置', hint: '随 runtime 发布的官方层' }
 ]
 
@@ -122,6 +133,7 @@ export interface ConfirmRequest {
   confirmLabel: string
   cancelLabel?: string
   closeOnly?: boolean
+  operationFailure?: OpResult
   updateRows?: ReturnType<typeof previewUpdateRows> | PluginUpdateOutcome[]
   danger?: boolean
   /** 键值明细：会改哪些文件、装到哪个 profile、来源被归一化成什么 */
@@ -216,6 +228,7 @@ export interface ConsoleState {
   plugins: PluginRecord[]
   pluginsLoading: boolean
   pluginsError: string | null
+  localInventoryIcons: boolean
   /** 正在计算大小的包名 */
   deepBusy: string | null
 
@@ -267,10 +280,9 @@ const INITIAL_STATE: ConsoleState = {
   plugins: [],
   pluginsLoading: false,
   pluginsError: null,
+  localInventoryIcons: false,
   deepBusy: null,
-  search: '',
-  filter: 'all',
-  showBuiltinLayer: false,
+  ...DEFAULT_PLUGIN_VIEW,
   view: 'plugins',
   selectedId: null,
   picks: [],
@@ -296,7 +308,7 @@ type Action =
   | { type: 'settings'; value: AppSettings }
   | { type: 'runtime'; value: RuntimeInfo }
   | { type: 'profiles'; value: ProfileSummary[] }
-  | { type: 'activeProfile'; name: string | null }
+  | { type: 'activeProfile'; name: string | null; preferences: PluginViewPreferences }
   | { type: 'pluginsStart' }
   | { type: 'plugins'; value: PluginRecord[] }
   | { type: 'pluginsPatch'; value: PluginRecord[] }
@@ -542,7 +554,7 @@ function reducer(state: ConsoleState, action: Action): ConsoleState {
 
     case 'activeProfile':
       return state.activeProfile === action.name ? state : {
-        ...state, activeProfile: action.name, selectedId: null, picks: []
+        ...state, ...action.preferences, activeProfile: action.name, selectedId: null, picks: []
       }
 
     case 'pluginsStart':
@@ -564,6 +576,7 @@ function reducer(state: ConsoleState, action: Action): ConsoleState {
         updates: woven.updates,
         pluginsLoading: false,
         pluginsError: null,
+        localInventoryIcons: false,
         /* 清单重新长过一遍了（刷新 / 更新完成 / 换 profile），勾选跟着作废：
          * 留着旧包名就会出现「勾选的 N 和实际能更新的东西对不上」 */
         picks: []
@@ -573,9 +586,13 @@ function reducer(state: ConsoleState, action: Action): ConsoleState {
     case 'foregroundPlugins': {
       if (state.activeProfile !== action.profile || state.op || state.pluginsLoading) return state
       const next = reconcileForegroundInventory(state.plugins, action.value, state.selectedId, state.picks)
-      if (!next.changed.size) return state.pluginsError ? { ...state, pluginsError: null } : state
+      if (!next.changed.size) {
+        return state.pluginsError ? { ...state, pluginsError: null, localInventoryIcons: true } : state
+      }
       const woven = weaveUpdates(next.plugins, state.updates, action.profile, true)
-      const refreshed = { ...state, ...woven, selectedId: next.selectedId, picks: next.picks, pluginsError: null }
+      const refreshed = {
+        ...state, ...woven, selectedId: next.selectedId, picks: next.picks, pluginsError: null, localInventoryIcons: true
+      }
       return reducer(refreshed, { type: 'toast', value: {
         id: action.toastId, level: 'info', title: `检测到 ${next.changed.size} 项插件改动`,
         detail: summarizeInventoryChanges(next.changed)
@@ -746,16 +763,16 @@ export function countFilters(plugins: PluginRecord[], showBuiltinLayer: boolean)
     updatable: listed.filter((p) => p.updateAvailable).length,
     disabled: listed.filter((p) => p.disabled || p.disabledInPatch).length,
     thirdparty: plugins.filter((p) => !p.builtin).length,
-    builtin: plugins.filter((p) => p.builtin).length
+    builtin: plugins.filter((p) => p.builtin).length,
+    local: listed.filter((p) => isLocalPluginSource(p.sourceKind)).length
   }
 }
 
 function matchSearch(rec: PluginRecord, q: string): boolean {
   if (!q) return true
-  const needle = q.toLowerCase()
-  if (rec.name.toLowerCase().includes(needle)) return true
-  if (rec.description && rec.description.toLowerCase().includes(needle)) return true
-  return rec.keywords.some((k) => k.toLowerCase().includes(needle))
+  if (rec.name.toLowerCase().includes(q)) return true
+  if (rec.description && rec.description.toLowerCase().includes(q)) return true
+  return rec.keywords.some((k) => k.toLowerCase().includes(q))
 }
 
 function matchFilter(rec: PluginRecord, filter: FilterKey): boolean {
@@ -768,6 +785,8 @@ function matchFilter(rec: PluginRecord, filter: FilterKey): boolean {
       return !rec.builtin
     case 'builtin':
       return rec.builtin
+    case 'local':
+      return isLocalPluginSource(rec.sourceKind)
     case 'all':
     default:
       return true
@@ -791,7 +810,7 @@ export function filterPlugins(
     opts.filter === 'builtin'
       ? plugins.filter((p) => p.builtin)
       : plugins.filter((p) => !isLayerHidden(p, opts.showBuiltinLayer))
-  const q = opts.search.trim()
+  const q = opts.search.trim().toLowerCase()
   return sortPlugins(base.filter((p) => matchFilter(p, opts.filter) && matchSearch(p, q)))
 }
 
@@ -852,11 +871,15 @@ export interface ConsoleActions {
     profile?: string,
     hint?: InstallConfirmHint
   ) => Promise<OpResult | null>
+  installQueue: ReturnType<typeof createLocalInstallQueue>
+  enqueueInstall: (spec: string, profile: string, preview: InstallPreview) => Promise<boolean>
+  startInstallQueue: () => Promise<void>
   /** 按导出的清单 JSON 批量安装（先弹确认，再 runOp({kind:'install-manifest'})） */
   installManifest: (
     profile: string,
     text: string,
-    preview: ManifestPreview
+    preview: ManifestPreview,
+    selected?: ReadonlySet<string>
   ) => Promise<OpResult | null>
   /** 导出当前 profile 的已装清单，main 侧弹保存对话框 */
   exportManifest: () => Promise<ManifestExportResult | null>
@@ -913,6 +936,10 @@ export function useConsole(): ConsoleContextValue {
 
 export function ConsoleProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, INITIAL_STATE)
+  const { activeProfile, filter, search, showBuiltinLayer } = state
+  useEffect(() => {
+    if (activeProfile) savePluginView(localPreferencesStorage(), activeProfile, { filter, search, showBuiltinLayer })
+  }, [activeProfile, filter, search, showBuiltinLayer])
 
   const stateRef = useRef(state)
   const profileSelectSeq = useRef(0)
@@ -921,9 +948,11 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const lastLoadedProfile = useRef<string | null>(null)
   const envLoadSeq = useRef(0)
   const runningOp = useRef(false)
+  const installQueue = useMemo(createLocalInstallQueue, [])
   const mutationSeq = useRef(0)
   const checkingUpdates = useRef(false)
   const startupCheckStarted = useRef(false)
+  const updateReminderSeen = useRef(new Set<string>())
   stateRef.current = state
 
   const confirmResolver = useRef<((ok: boolean) => void) | null>(null)
@@ -1096,10 +1125,10 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
         null
 
       if (pick) {
-        dispatch({ type: 'activeProfile', name: pick })
+        dispatch({ type: 'activeProfile', name: pick, preferences: readPluginView(localPreferencesStorage(), pick) })
         await loadPlugins(pick)
       } else {
-        dispatch({ type: 'activeProfile', name: null })
+        dispatch({ type: 'activeProfile', name: null, preferences: readPluginView(localPreferencesStorage(), null) })
         lastLoadedProfile.current = null
         pluginLoadSeq.current++
         dispatch({ type: 'plugins', value: [] })
@@ -1196,6 +1225,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
         requestConfirm({
           title: '这次操作没跑起来：DSH 运行时没找到',
           message: manifestFailureDetail(result) ?? result.message,
+          operationFailure: supportsFailureDiagnosis(result.kind) ? result : undefined,
           bullets: [
             '插件台要靠 .dsh 里那套 node / pnpm 去装包，这两个没定位到，pnpm 根本没启动。',
             '要指给它的是 DSH_HOME（通常是 C:\\Users\\<你的用户名>\\.dsh），不是 DSH 桌面端装在哪。',
@@ -1209,6 +1239,14 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
             dispatch({ type: 'settingsOpen', value: true })
             requestEnvFocus()
           }
+        })
+      } else if (!result.ok && (result.kind === 'install' || result.kind === 'install-manifest')) {
+        requestConfirm({
+          title: partial ? '安装部分完成' : '安装未完成',
+          message: manifestFailureDetail(result) ?? result.message,
+          operationFailure: result,
+          confirmLabel: '知道了',
+          closeOnly: true
         })
       }
 
@@ -1254,7 +1292,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       const selection = ++profileSelectSeq.current
       lastLoadedProfile.current = null
       pluginLoadSeq.current++
-      dispatch({ type: 'activeProfile', name })
+      dispatch({ type: 'activeProfile', name, preferences: readPluginView(localPreferencesStorage(), name) })
       dispatch({ type: 'select', id: null })
       dispatch({ type: 'plugins', value: [] })
       try {
@@ -1281,6 +1319,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       checkingUpdates.current = true
       const generation = mutationSeq.current
       dispatch({ type: 'checkStart', total: names?.length ?? plugins.length, automatic })
+      if (automatic) markStartup('remoteStart')
       try {
         const map = await api().checkUpdates(profile, names)
         if (generation !== mutationSeq.current || profile !== stateRef.current.activeProfile) {
@@ -1288,8 +1327,22 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
           return
         }
         dispatch({ type: 'updatesChecked', value: map })
-        if (automatic) return
         const patched = Object.values(map)
+        if (automatic) {
+          const live = new Map(stateRef.current.plugins.map((plugin) => [plugin.id, plugin]))
+          const candidates = patched.flatMap((plugin) => {
+            const current = live.get(plugin.id)
+            return current && sameInstallation(installationOf(current), installationOf(plugin))
+              ? [{ ...plugin, updateHeld: current.updateHeld }] : []
+          })
+          const rows = reminderRows(candidates, readUpdateReminders(), updateReminderSeen.current)
+          if (rows.length) {
+            rows.forEach(({ key }) => updateReminderSeen.current.add(key))
+            const names = rows.slice(0, 3).map(({ plugin }) => plugin.name).join('、')
+            toast('info', `${rows.length} 个插件有可用更新`, rows.length > 3 ? `${names}等 · 在「可更新」中查看` : names)
+          }
+          return
+        }
         const failed = patched.filter(hasUpdateError).length
         const updatable = patched.filter((p) => p.updateAvailable).length
         if (failed > 0) {
@@ -1300,6 +1353,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       } catch (err) {
         if (!automatic) toast('error', '检查更新失败', toMessage(err))
       } finally {
+        if (automatic) markStartup('remoteDone')
         checkingUpdates.current = false
         dispatch({ type: 'checkDone' })
       }
@@ -1312,7 +1366,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     state.plugins.some((plugin) => plugin.profile === state.activeProfile && plugin.installed)
   useEffect(() => {
     if (!startupCheckReady || startupCheckStarted.current) return
-    const timer = window.setTimeout(() => void checkUpdates(undefined, true), 200)
+    const timer = window.setTimeout(() => void checkUpdates(undefined, true), 1200)
     return () => window.clearTimeout(timer)
   }, [startupCheckReady, state.activeProfile, checkUpdates])
 
@@ -1415,8 +1469,10 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       toast('info', '勾选的插件都已经是停用状态')
       return
     }
+    const impact = disableImpactNotice(declaredDisableImpact(stateRef.current.plugins, targets))
     requestConfirm({
       title: `停用选中的 ${targets.length} 个包？`,
+      banner: impact ? { level: 'warn', text: impact } : undefined,
       message: `把下面这些包从 profile「${profile}」的加载层（dsh.profile.bundles）里摘掉，已安装的文件不动。`,
       bullets: batchBullets(targets),
       notes: ['重启 DSH 后生效（这批包不再被加载）。随时可以勾回来「启用」。'],
@@ -1478,9 +1534,20 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const toggleOne = useCallback(
     async (rec: PluginRecord) => {
       const next = rec.disabled ? 'enable' : 'disable'
+      const impact = next === 'disable'
+        ? disableImpactNotice(declaredDisableImpact(stateRef.current.plugins, [rec])) : undefined
+      if (impact) {
+        const approved = await askConfirm({
+          title: `停用 ${rec.name}？`,
+          message: '从当前配置的加载列表移除，重启 DSH 后生效。',
+          banner: { level: 'warn', text: impact },
+          confirmLabel: '停用'
+        })
+        if (!approved || stateRef.current.activeProfile !== rec.profile) return
+      }
       await runOp({ kind: next, profile: rec.profile, targets: [rec.name] }, `${next === 'enable' ? '启用' : '停用'} ${rec.name}`)
     },
-    [runOp]
+    [askConfirm, runOp]
   )
 
   const uninstall = useCallback(
@@ -1543,23 +1610,23 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     [askConfirm, runOp, toast]
   )
 
-  const installSpec = useCallback(
-    async (spec: string, profile?: string, hint?: InstallConfirmHint): Promise<OpResult | null> => {
+  const confirmInstallSpec = useCallback(
+    async (spec: string, profile?: string, hint?: InstallConfirmHint, queued?: QueueCandidate): Promise<boolean> => {
       const target = profile ?? stateRef.current.activeProfile
       const trimmed = spec.trim()
       if (!trimmed) {
         toast('warn', '先填一个 spec 再装')
-        return null
+        return false
       }
       if (!target) {
         toast('error', '没有选中的 profile')
-        return null
+        return false
       }
 
       const name = (hint?.name ?? '').trim() || trimmed
       const version = (hint?.version ?? '').trim() || null
       const normalized = (hint?.normalized ?? '').trim() || trimmed
-      const notes: string[] = ['命令行等效：pnpm add ' + normalized]
+      const notes: string[] = ['命令行等效：pnpm add ' + normalized + (queued ? ' --save-exact' : '')]
       if (hint?.alreadyInstalled) notes.push(`已经装了 ${hint.alreadyInstalled}，这次会覆盖。`)
       const banner: ConfirmBanner | null =
         hint?.isDshPlugin === false
@@ -1569,23 +1636,68 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
             }
           : null
 
-      const ok = await askConfirm({
-        title: `安装 ${name}${version ? ` ${version}` : ''}？`,
+      if (queued) notes.push('现在不会写入。只有手动点「开始队列」，才会按顺序安装；已存在的插件不会被覆盖。')
+      return askConfirm({
+        title: `${queued ? '加入队列：' : '安装 '}${name}${version ? ` ${version}` : ''}？`,
         message: `会把 ${name} 装进 profile「${target}」的依赖，装完自动重拉插件列表。`,
         kv: [
           { key: '来源', value: normalized, mono: true },
-          { key: '装到', value: target, mono: true },
+          { key: '装到', value: queued?.target.dir ?? target, mono: true },
           { key: '会修改', value: `${target}/package.json 与 pnpm-lock.yaml`, mono: true }
         ],
         notes,
         banner,
-        confirmLabel: '安装'
+        confirmLabel: queued ? '确认加入队列' : '安装'
       })
-      if (!ok) return null
-      return runOp({ kind: 'install', profile: target, spec: trimmed }, `安装 ${trimmed}`)
     },
-    [askConfirm, runOp, toast]
+    [askConfirm, toast]
   )
+
+  const installSpec = useCallback(
+    async (spec: string, profile?: string, hint?: InstallConfirmHint) => {
+      const target = profile ?? stateRef.current.activeProfile
+      if (!(await confirmInstallSpec(spec, target ?? undefined, hint)) || !target) return null
+      return runOp({ kind: 'install', profile: target, spec: spec.trim() }, `安装 ${spec.trim()}`)
+    }, [confirmInstallSpec, runOp]
+  )
+
+  const activeQueueProfile = useCallback(() => {
+    const state = stateRef.current
+    return state.profiles.find(item => item.name === state.activeProfile)
+  }, [])
+
+  const enqueueInstall = useCallback(async (input: string, profile: string, preview: InstallPreview) => {
+    if (runningOp.current || stateRef.current.confirm || installQueue.getSnapshot().running) return false
+    const active = activeQueueProfile()
+    const candidate = queueCandidate(preview, input, active?.name === profile ? active : undefined)
+    if (!candidate) {
+      toast('warn', '这个来源不能排队', '请先预检当前 profile 中尚未安装且版本可确认的 npm 包。')
+      return false
+    }
+    if (!(await confirmInstallSpec(candidate.spec, profile, {
+      normalized: candidate.spec, name: candidate.name, version: candidate.version, isDshPlugin: preview.isDshPlugin
+    }, candidate))) return false
+    if (!sameQueueProfile(candidate, activeQueueProfile())) {
+      toast('warn', '目标 profile 已变更，请重新预检')
+      return false
+    }
+    if (!installQueue.enqueue(candidate)) {
+      toast('warn', '未加入队列', '队列正在执行、已满，或此插件已排队。')
+      return false
+    }
+    return true
+  }, [activeQueueProfile, confirmInstallSpec, installQueue, toast])
+
+  const startInstallQueue = useCallback(async () => {
+    const profile = activeQueueProfile()
+    if (!profile || runningOp.current || stateRef.current.confirm) return
+    await installQueue.start(
+      profile,
+      entry => !runningOp.current && !stateRef.current.confirm && sameQueueProfile(entry, activeQueueProfile()),
+      entry => runOp({ kind: 'install', profile: entry.profile, spec: entry.spec, queueTarget: entry.target },
+        `队列安装 ${entry.spec}`)
+    )
+  }, [activeQueueProfile, installQueue, runOp])
 
   /**
    * 按清单批量安装：确认框里列出要装的包名，装完重拉列表。
@@ -1595,7 +1707,8 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     async (
       profile: string,
       text: string,
-      preview: ManifestPreview
+      preview: ManifestPreview,
+      selected?: ReadonlySet<string>
     ): Promise<OpResult | null> => {
       const raw = text.trim()
       if (!raw) {
@@ -1608,9 +1721,27 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
         return null
       }
 
+      if (!preview.ok || preview.profile !== target) return null
+      if (selected) {
+        const chosen = preview.differences.filter((item) => item.removeFromLoadToken && selected.has(item.name))
+        if (!chosen.length || chosen.length !== selected.size || chosen.length > 500) return null
+        const ok = await askConfirm({
+          title: `同步 ${chosen.length} 个插件的加载配置？`,
+          message: `只会把选定插件移出「${target}」的加载列表，重启 DSH 后不再加载。`,
+          bullets: chosen.slice(0, CONFIRM_LIST_MAX).map((item) => item.name),
+          notes: ['不安装缺少的插件，不覆盖版本或来源，不修改停用记录。'],
+          confirmLabel: '同步所选'
+        })
+        if (!ok) return null
+        return runOp({
+          kind: 'install-manifest', profile: target, spec: raw,
+          specs: Object.fromEntries(chosen.map((item) => [item.name, item.removeFromLoadToken!]))
+        }, `同步清单加载项（${chosen.length} 个）`)
+      }
+
       const missing = preview.missing ?? []
       const count = missing.length
-      if (!preview.ok || preview.profile !== target || !count) return null
+      if (!count) return null
       const bullets = preview.specs.slice(0, CONFIRM_LIST_MAX)
       if (count > bullets.length) bullets.push(`…等 ${count} 个`)
       const notes: string[] = []
@@ -1828,6 +1959,9 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       uninstall,
       reinstall,
       installSpec,
+      installQueue,
+      enqueueInstall,
+      startInstallQueue,
       installManifest,
       exportManifest,
       startDsh,
@@ -1876,6 +2010,9 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       uninstall,
       reinstall,
       installSpec,
+      installQueue,
+      enqueueInstall,
+      startInstallQueue,
       installManifest,
       exportManifest,
       startDsh,

@@ -22,7 +22,7 @@ export function PluginRow({ rec, selected, picked, onTogglePick }: {
   picked: boolean
   onTogglePick: (name: string) => void
 }) {
-  const { actions } = useConsole()
+  const { actions, state } = useConsole()
   const pickable = rec.removable
   const description = pluginDesc(rec)
   const source = describeSource(rec.sourceKind)
@@ -37,7 +37,7 @@ export function PluginRow({ rec, selected, picked, onTogglePick }: {
           aria-label={`选择 ${rec.name}`} title={pickable ? undefined : '此插件不可批量操作'} />
       </span>
       <div className="prow__main" role="cell">
-        <PluginIcon profile={rec.profile} name={rec.name} size={30} radius={6} />
+        <PluginIcon profile={rec.profile} name={rec.name} size={30} radius={4} localOnly={state.localInventoryIcons} />
         <div className="prow__identity">
           <button type="button" className="prow__name truncate" onClick={(event) => { event.stopPropagation(); select() }}
             title={rec.name} aria-expanded={selected}>{rec.name}</button>

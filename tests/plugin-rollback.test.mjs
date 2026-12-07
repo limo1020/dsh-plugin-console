@@ -3,11 +3,11 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { executeRollback, matchesRollbackPoint, readRollbackPoints, rollbackPoint, saveRollbackPoints } from '../src/main/engine/plugin-rollback.ts'
+import { executeRollback, matchesRollbackPoint, readRollbackPoints, rollbackBatch, rollbackPoint, saveRollbackPoints } from '../src/main/engine/plugin-rollback.ts'
 
 const a = (version, more = {}) => ({
   name: 'a', version, spec: version, sourceKind: 'npm', installed: true,
-  disabled: false, builtin: false, disabledInPatch: false, ...more
+  disabled: false, builtin: false, disabledInPatch: false, inBundles: true, ...more
 })
 const pointForA = () => rollbackPoint(a('1.2.0'), a('1.3.0'), ['left', 'a', 'right'])
 
@@ -80,6 +80,18 @@ test('stale checkpoints and failed backup never start installation', async () =>
   assert.deepEqual(f.writes, [])
 })
 
+test('rollback refuses to reconcile another exact dependency left out of sync', async () => {
+  const f = fixture()
+  const result = await executeRollback(pointForA(), {
+    ...f.runtime,
+    readState: () => ({ ...f.state, dependencies: { ...f.state.dependencies, b: '6.0.0' } }),
+    backup: () => assert.fail('must check dependencies before preparing a write')
+  })
+  assert.equal(result.ok, false)
+  assert.match(result.message, /b 的依赖声明与实际安装版本不一致/)
+  assert.deepEqual(f.writes, [])
+})
+
 test('bundle write failures and unrelated version drift are not successful rollbacks', async () => {
   for (const options of [{ failWrite: true }, { changeB: true }]) {
     const f = fixture(options)
@@ -98,4 +110,28 @@ test('a refused or cancelled npm command cannot be reported as success', async (
   assert.equal(result.ok, false)
   assert.equal(result.changed, false)
   assert.equal(result.message, '操作已取消')
+})
+
+test('verified updates share a batch identifier but can only recover eligible individual packages', () => {
+  const entries = ['a', 'b'].map(name => ({
+    before: a('1.2.0', { name }), after: a('1.3.0', { name })
+  }))
+  const points = rollbackBatch(entries, ['a', 'b'])
+  assert.equal(points.length, 2)
+  assert.equal(points[0].batchId, points[1].batchId)
+  assert.notEqual(points[0].id, points[1].id)
+  assert.equal(matchesRollbackPoint(points[0], a('1.3.0', { inBundles: false })), false)
+  assert.equal(matchesRollbackPoint(points[1], a('1.3.0', { name: 'b' })), true)
+  assert.equal(rollbackPoint(entries[0].before, entries[0].after, ['a', 'b', 'a']), null)
+})
+
+test('external load-list removal refuses rollback without invoking npm', async () => {
+  const f = fixture()
+  const result = await executeRollback(pointForA(), {
+    ...f.runtime, readState: () => ({
+      ...f.state, target: { ...f.state.target, inBundles: false }, bundles: ['b', 'left', 'right']
+    })
+  })
+  assert.equal(result.ok, false)
+  assert.deepEqual(f.writes, [])
 })

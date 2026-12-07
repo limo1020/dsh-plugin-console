@@ -22,6 +22,7 @@ import { readConsoleState } from './state'
 import { readPatchDisabledIds } from './patch'
 import { normalizeGitUrl } from './remote'
 import { directorySize } from './directory-size'
+import { declaredDependencyNames, declaredDshCompatibility, indexBundlePositions } from './inventory-metadata'
 
 /* ------------------------------------------------------------------ *
  * 基础 IO
@@ -180,13 +181,6 @@ function safeSpecVersion(spec: string): string | null {
   }
 }
 
-function bundleIndexOf(bundles: string[], name: string): number | null {
-  for (let i = 0; i < bundles.length; i++) {
-    if (bundles[i] === name) return i
-  }
-  return null
-}
-
 /**
  * cordis.patch.yml 里停用的是 **cordis entry id**，不是包名。
  * 实测 desktop profile：entry `custom-brand` ↔ 包 `dsh-custom-brand`，
@@ -213,11 +207,11 @@ function buildRecord(args: {
   profileDir: string
   name: string
   spec: string
-  bundles: string[]
+  bundlePositions: ReadonlyMap<string, number>
   disabledMap: Record<string, number | null>
   patchIds: Set<string>
 }): PluginRecord {
-  const { profile, profileDir, name, spec, bundles, disabledMap, patchIds } = args
+  const { profile, profileDir, name, spec, bundlePositions, disabledMap, patchIds } = args
 
   const dir = pkgDir(profileDir, name)
   const sourceKind = safeClassify(spec)
@@ -225,7 +219,7 @@ function buildRecord(args: {
   const installed = sourceKind === 'link' ? Boolean(asStringOrNull(pkg?.name)) : Boolean(pkg) || isInstalledPkg(profileDir, name)
   const sourceDir = !installed && sourceKind === 'link' ? resolveLinkDirectory(profileDir, spec) : null
   const brokenLink = sourceDir && !asStringOrNull(readPackageJson(sourceDir)?.name) ? sourceDir : undefined
-  const bundleIndex = bundleIndexOf(bundles, name)
+  const bundleIndex = bundlePositions.get(name) ?? null
   const inBundles = bundleIndex !== null
   const builtin = name.startsWith('@deepseek-ai/')
 
@@ -298,6 +292,10 @@ function buildRecord(args: {
     builtin,
     removable: !builtin,
 
+    installedPackageName: asStringOrNull(pkg?.name) ?? undefined,
+    declaredDependencies: pkg ? declaredDependencyNames(pkg) : undefined,
+    declaredCompatibility: declaredDshCompatibility(pkg),
+
     depsCount: isPlainObject(pkg?.dependencies) ? Object.keys(pkg?.dependencies as object).length : 0,
     sizeBytes: null,
     installedAt,
@@ -337,6 +335,7 @@ export async function listPlugins(profile: string, opts?: { sizeFor?: string; st
     }
     const bundles = Array.isArray(rawBundles) ? rawBundles.filter((b: unknown): b is string => typeof b === 'string') : []
 
+    const bundlePositions = indexBundlePositions(bundles)
     const state = readConsoleState(profileDir)
     const patchIds = readPatchDisabledIds(profileDir)
 
@@ -348,7 +347,7 @@ export async function listPlugins(profile: string, opts?: { sizeFor?: string; st
       seen.add(n)
       names.push(n)
     }
-    for (const n of bundles) {
+    for (const n of bundlePositions.keys()) {
       if (!n || seen.has(n)) continue
       seen.add(n)
       names.push(n)
@@ -363,7 +362,7 @@ export async function listPlugins(profile: string, opts?: { sizeFor?: string; st
           profileDir,
           name,
           spec,
-          bundles,
+          bundlePositions,
           disabledMap: state.disabled,
           patchIds
         })

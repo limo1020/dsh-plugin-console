@@ -22,8 +22,11 @@ import * as env from './env'
 import * as inventory from './inventory'
 import { readProfilePkg, writeProfilePkg, type WriteResult } from './bundles'
 import { classifySpec } from './spec'
+import { describeManifestDifference } from './manifest-sync'
+import { matchesRollbackPoint, readRollbackPoints } from './plugin-rollback'
 
 import type {
+  ManifestDifference,
   ManifestEntry,
   ManifestExportResult,
   ManifestFile,
@@ -40,7 +43,6 @@ const MANIFEST_KIND = 'dsh-plugin-console/manifest'
 const MANIFEST_VERSION = 1
 const MAX_MANIFEST_BYTES = 1024 * 1024
 const MAX_MANIFEST_ENTRIES = 1000
-const MAX_DIFFERENCE_PREVIEW = 6
 
 /** `link:` / `file:` 这类本地路径来源 —— 换机器基本装不上，要提前警告 */
 const LOCAL_SOURCE_KINDS = new Set(['link', 'file', 'workspace'])
@@ -217,7 +219,7 @@ function normalizeEntry(raw: unknown): ManifestEntry | null {
   const o = raw as Record<string, unknown>
 
   const name = nonEmpty(o['name'])
-  if (!name || !PACKAGE_NAME.test(name)) return null
+  if (!name || name.length > 214 || !PACKAGE_NAME.test(name)) return null
 
   if (o.spec != null && typeof o.spec !== 'string') return null
   const spec = normalizeSpec(name, nonEmpty(o.spec) ?? name)
@@ -459,19 +461,11 @@ function emptyPreview(profile: string, error: string): ManifestPreview {
     present: [],
     missing: [],
     specs: [],
+    differences: [],
+    recovery: [],
     warnings: [],
     error
   }
-}
-
-function changedFields(entry: ManifestEntry, current: PluginRecord): string[] {
-  const fields: string[] = []
-  const spec = nonEmpty(current.spec)
-  if (entry.spec !== entry.name && spec && normalizeSpec(entry.name, spec) !== entry.spec) fields.push('来源或版本约束')
-  if (entry.version && current.version && entry.version !== current.version) fields.push('已装版本')
-  if (entry.inBundles !== undefined && entry.inBundles !== current.inBundles) fields.push('加载配置')
-  if (entry.disabled !== undefined && entry.disabled !== Boolean(current.disabled || current.disabledInPatch)) fields.push('停用状态')
-  return fields
 }
 
 /**
@@ -498,10 +492,19 @@ export async function preview(profile: string, text: string): Promise<ManifestPr
     return emptyPreview(target, `无法读取当前配置的已装插件：${textOf(error)}`)
   }
 
+  const requiredByLoaded = new Set<string>()
+  for (const record of installed.values()) {
+    if (!record.inBundles || record.disabled || record.disabledInPatch) continue
+    for (const name of record.declaredDependencies ?? []) {
+      if (name !== record.name) requiredByLoaded.add(name)
+    }
+  }
+
   const present: string[] = []
   const missing: ManifestEntry[] = []
-  const differences: string[] = []
-  let differenceCount = 0
+  const differences: ManifestDifference[] = []
+  const recovery: ManifestPreview['recovery'] = []
+  const points = new Map(readRollbackPoints(env.getProfileDir(target)).map((point) => [point.name, point]))
   for (const e of file.plugins) {
     const current = installed.get(e.name)
     if (!current) {
@@ -509,15 +512,15 @@ export async function preview(profile: string, text: string): Promise<ManifestPr
       continue
     }
     present.push(e.name)
-    const fields = changedFields(e, current)
-    if (fields.length > 0) {
-      differenceCount++
-      if (differences.length < MAX_DIFFERENCE_PREVIEW) differences.push(`${e.name}（${fields.join('、')}）`)
+    const difference = describeManifestDifference(e, current)
+    if (difference) {
+      if (requiredByLoaded.has(e.name)) difference.removeFromLoadToken = null
+      differences.push(difference)
     }
-  }
-  if (differenceCount > 0) {
-    const more = differenceCount > differences.length ? `，另有 ${differenceCount - differences.length} 个` : ''
-    warnings.push(`${differenceCount} 个同名插件与清单不同，导入时会保留当前设置：${differences.join('、')}${more}。`)
+    const point = points.get(current.name)
+    if (point && current.version && matchesRollbackPoint(point, current)) {
+      recovery.push({ name: current.name, currentVersion: current.version, previousVersion: point.version })
+    }
   }
 
   const specs = missing.map(installSpec)
@@ -546,6 +549,8 @@ export async function preview(profile: string, text: string): Promise<ManifestPr
     present,
     missing,
     specs,
+    differences,
+    recovery,
     warnings,
     error: null
   }

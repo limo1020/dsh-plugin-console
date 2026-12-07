@@ -1,10 +1,15 @@
-import { Fragment, useId, useLayoutEffect, useRef, type KeyboardEvent } from 'react'
+import { Fragment, useId, useLayoutEffect, useMemo, useRef, type KeyboardEvent } from 'react'
+import { api, toMessage } from '../api'
+import { diagnoseFailure, formatDiagnosticCopy, opResultEvidence } from '../lib/failure-diagnosis'
+import { FailureDiagnosis } from './FailureDiagnosis'
 import { useConsole } from '../lib/store'
 import { UPDATE_STATUS_TEXT } from '../lib/update-feedback'
+import { UpdateReleaseNotes, useUpdateReleaseNotes } from './UpdateReleaseNotes'
 
 export function ConfirmDialog() {
   const { state, actions } = useConsole()
   const req = state.confirm
+  const releaseNotes = useUpdateReleaseNotes(req?.updateRows)
   const busy = state.confirmBusy
   const open = Boolean(req)
   const messageId = useId()
@@ -12,6 +17,26 @@ export function ConfirmDialog() {
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const cancelRef = useRef<HTMLButtonElement | null>(null)
   const confirmRef = useRef<HTMLButtonElement | null>(null)
+  const diagnosisButtonRef = useRef<HTMLButtonElement | null>(null)
+  const operationFailure = req?.operationFailure
+  const failureEvidence = useMemo(() => operationFailure ? opResultEvidence(operationFailure) : [], [operationFailure])
+  const diagnosis = useMemo(() => operationFailure ? diagnoseFailure(failureEvidence) : null, [operationFailure, failureEvidence])
+
+  const copyFailure = async () => {
+    if (!operationFailure || !diagnosis) return
+    try {
+      await api().activityCopy(formatDiagnosticCopy({
+        kind: operationFailure.kind,
+        at: operationFailure.endedAt,
+        exitCode: operationFailure.code,
+        partial: Boolean(operationFailure.partial),
+        cancelled: diagnosis.title === '操作已取消'
+      }, failureEvidence))
+      actions.toast('success', '已复制脱敏诊断')
+    } catch (error) {
+      actions.toast('error', '无法复制诊断', toMessage(error))
+    }
+  }
 
   useLayoutEffect(() => {
     if (!open) return
@@ -42,7 +67,9 @@ export function ConfirmDialog() {
   const keepTabInside = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== 'Tab') return
     const items: HTMLElement[] = []
-    if (req?.updateRows?.length && bodyRef.current) items.push(bodyRef.current)
+    if ((req?.updateRows?.length || diagnosis) && bodyRef.current) items.push(bodyRef.current)
+    if (diagnosisButtonRef.current && !diagnosisButtonRef.current.disabled) items.push(diagnosisButtonRef.current)
+    items.push(...Array.from(bodyRef.current?.querySelectorAll<HTMLElement>('.update-release-notes > summary') ?? []))
     if (cancelRef.current && !cancelRef.current.disabled) items.push(cancelRef.current)
     if (confirmRef.current && !confirmRef.current.disabled) items.push(confirmRef.current)
     const active = document.activeElement
@@ -89,8 +116,10 @@ export function ConfirmDialog() {
           <span className="dialog__title">{req.title}</span>
         </div>
 
-        <div className="dialog__body" ref={bodyRef} tabIndex={req.updateRows?.length ? 0 : undefined}>
+        <div className="dialog__body" ref={bodyRef} tabIndex={req.updateRows?.length || diagnosis ? 0 : undefined}>
           <p id={messageId} className="dialog__message selectable">{req.message}</p>
+          {diagnosis ? <FailureDiagnosis diagnosis={diagnosis} onCopy={() => void copyFailure()}
+            buttonRef={diagnosisButtonRef} disabled={busy} /> : null}
 
           {kv.length > 0 ? (
             <div className="kv dialog__kv">
@@ -120,6 +149,7 @@ export function ConfirmDialog() {
                     {'actual' in row ? <span>实际 <code>{row.actual ?? '未核实'}</code></span> : null}
                   </div>
                   {row.detail ? <p className="update-review__detail selectable">{row.detail}</p> : null}
+                  {'releaseProfile' in row && row.releaseProfile ? <UpdateReleaseNotes {...releaseNotes(row.name)} /> : null}
                 </li>
               ))}
             </ul>

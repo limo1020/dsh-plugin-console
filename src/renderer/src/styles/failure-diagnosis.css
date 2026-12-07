@@ -1,0 +1,19 @@
+.failure-diagnosis {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-1);
+  padding: 10px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.failure-diagnosis__content { flex: 1 1 235px; min-width: 0; overflow-wrap: anywhere; }
+.failure-diagnosis__title { display: flex; gap: 6px; align-items: center; color: var(--warn); }
+.failure-diagnosis__title svg { flex: none; }
+.failure-diagnosis__content p + p { margin-top: 4px; }
+.failure-diagnosis__codes { color: var(--fg-2); font-size: 11px; }
+.failure-diagnosis > .btn { flex: none; }

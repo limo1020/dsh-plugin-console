@@ -38,10 +38,12 @@ import * as dshpm from './dshpm'
 import * as profileYaml from './profileYaml'
 import * as updates from './updates'
 import * as manifest from './manifest'
+import { planManifestLoadSync } from './manifest-sync'
 import { exactVersion, isBuildWarning, npmPreviewVersion, targetSatisfied, toSnapshot } from './operation-result'
 import { runPluginUpdate } from './plugin-update'
+import { hasQueuedDependency, matchesQueueDirectory } from './queued-install-guard'
 import { readUpdateHolds, setUpdateHold } from './update-holds'
-import { executeRollback, readRollbackPoints, rollbackPoint, saveRollbackPoints } from './plugin-rollback'
+import { executeRollback, readRollbackPoints, rollbackBatch, saveRollbackPoints } from './plugin-rollback'
 import { uninstallOrder } from './uninstall-order'
 import { latestGitTag } from './remote'
 import { ensureHealthy } from './nethealth'
@@ -254,7 +256,7 @@ function chunkToLines(onLine: (line: string, channel: 'stdout' | 'stderr') => vo
  */
 async function runPnpmOp(ctx: Ctx, hooks: OpHooks | undefined, args: string[], timeoutMs?: number, requireOfficial = false): Promise<RunOutcome> {
   progressPhase(ctx, hooks, 'installing')
-  // Rollback must stay an exact single-package operation, even with extra pnpm flags configured.
+  // Rollback and queued installs use exact commands without extra pnpm flags.
   const argv = requireOfficial ? args : pnpmArgv(args)
   const health = await ensureHealthy(`pnpm ${args[0]}`, args[0] !== 'remove')
   const proxy = health.mode === 'direct-fallback' ? null : health.configuredProxy
@@ -615,10 +617,13 @@ export async function installPreview(profile: string, input: string): Promise<In
   }
 
   let profileDir = ''
+  let realProfileDir = ''
+  let registryVerifiedVersion = false
   try {
     profileDir = env.getProfileDir(profile)
+    realProfileDir = realpathSync(profileDir)
   } catch {
-    profileDir = ''
+    realProfileDir = ''
   }
 
   if (profileDir && !existsSync(profileDir)) {
@@ -647,6 +652,8 @@ export async function installPreview(profile: string, input: string): Promise<In
         resolvedVersion = npmPreviewVersion(requested, info.latest, info.distTags)
         resolvedDescription = info.description ?? null
         const isLatest = resolvedVersion !== null && resolvedVersion === info.latest
+        registryVerifiedVersion = Boolean(resolvedVersion && resolvedName === parsed.packageName &&
+          (isLatest || Object.values(info.distTags).includes(resolvedVersion)))
         if (isLatest && info.deprecated) warnings.push(`这个版本已被标记为废弃：${info.deprecated}`)
         if (!resolvedVersion && requested) warnings.push(`请求的版本范围或标签是 ${requested}，由 pnpm 解析。`)
         if (resolvedName && resolvedName !== parsed.packageName) {
@@ -824,6 +831,8 @@ export async function installPreview(profile: string, input: string): Promise<In
     alreadyInstalled,
     warnings: dedup,
     profile,
+    ...(registryVerifiedVersion && realProfileDir && !alreadyInstalled
+      ? { queueTarget: { dir: profileDir, realDir: realProfileDir } } : {}),
     error: null
   }
 }
@@ -895,6 +904,10 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
       return post(fail(ctx, hooks, `profile 目录不存在：${profileDir || profile}`))
     }
     const realProfileDir = realpathSync(profileDir)
+    if (req.queueTarget && (kind !== 'install' || req.queueTarget.dir !== profileDir ||
+        req.queueTarget.realDir !== realProfileDir)) {
+      return post(fail(ctx, hooks, '队列的 profile 目录已变更，请重新预检'))
+    }
     const key = process.platform === 'win32' ? realProfileDir.toLowerCase() : realProfileDir
     ctx.profileDir = realProfileDir
     if (writingProfiles.has(key)) return post(fail(ctx, hooks, '此 profile 正在处理另一项操作'))
@@ -925,7 +938,7 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
       'repair',
       'install-manifest'
     ]
-    if (NEEDS_RUNTIME.includes(kind)) {
+    if (NEEDS_RUNTIME.includes(kind) && !(kind === 'install-manifest' && req.specs !== undefined)) {
       /* ★ 先补探一次，再判。
        *
        * 时序问题：用户在新电脑上打开插件台，界面刚出来就点「安装」—— 那一刻异步路由
@@ -958,6 +971,12 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
     // 持锁覆盖 pnpm 和之后的配置同步；同一操作不嵌套获取同一把锁。
     return await dshpm.withOfficialLock(env.getInstallRoot(), path.join(ctx.profileDir, 'package.json'), async () => {
       if (cancelled.has(ctx.opId)) return post(fail(ctx, hooks, '操作已取消，未修改配置'))
+      if (req.queueTarget) {
+        const currentDir = env.getProfileDir(profile)
+        if (!matchesQueueDirectory(req.queueTarget, currentDir)) {
+          return post(fail(ctx, hooks, '排队时的 profile 已变更，未写入'))
+        }
+      }
       switch (kind) {
         case 'install':
           return post(await opInstall(ctx, hooks, req))
@@ -988,10 +1007,7 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
             describeError: errorSummary,
             held: kind === 'update-all' ? readUpdateHolds(ctx.profileDir) : undefined,
             remember: (updates, bundles) => {
-              const points = updates.flatMap(({ before, after }) => {
-                const point = rollbackPoint(before, after, bundles)
-                return point ? [point] : []
-              })
+              const points = rollbackBatch(updates, bundles)
               if (!points.length) return
               try {
                 const names = new Set(points.map((p) => p.name))
@@ -1032,7 +1048,7 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
         default:
           return post(fail(ctx, hooks, `不认识的操作类型：${String(kind)}`))
       }
-    }, { waitMs: 120_000, signal: controller.signal, required: kind === 'rollback' })
+    }, { waitMs: 120_000, signal: controller.signal, required: kind === 'rollback' || (kind === 'install-manifest' && req.specs !== undefined) })
   } catch (err) {
     /* 兜底：任何漏网异常都在这里变成 ok:false */
     const message = safeLogText(err instanceof Error ? err.message : String(err))
@@ -1125,6 +1141,19 @@ async function opInstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest): 
     return fail(ctx, hooks, `请选择 ${req.expectedName} 的源码目录。当前包名为 ${expected ?? '未知'}。`)
   }
 
+  if (req.queueTarget) {
+    const version = expected && parsed.normalized.startsWith(expected + '@')
+      ? parsed.normalized.slice(expected.length + 1) : null
+    if (parsed.kind !== 'npm' || !expected || !version || exactVersion(version) !== version) {
+      return fail(ctx, hooks, '队列只支持已预检的确切 npm 版本')
+    }
+    const pkg = readProfilePkg(ctx.profileDir)
+    if (!pkg) return fail(ctx, hooks, '无法读取队列目标的 package.json，未写入')
+    if (hasQueuedDependency(pkg, expected) || inventory.isInstalledPkg(ctx.profileDir, expected)) {
+      return fail(ctx, hooks, '这个插件已经存在，队列不会覆盖。请重新预检后手动操作')
+    }
+  }
+
   /* 2. 备份 package.json */
   const backup = backupProfilePkg(ctx.profileDir)
   logSystem(ctx, hooks, backup ? `已备份 package.json → ${backup}` : 'package.json 不存在，跳过备份')
@@ -1143,8 +1172,16 @@ async function opInstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest): 
    * 所以这里原样交给 pnpm 就对。别再引入一个 version 字段 ——
    * 两处都能表达版本时，迟早出现「界面选 0.3.8、实际装 latest」这种哑火。 */
   logSystem(ctx, hooks, `开始安装：${parsed.normalized}`)
-  const run = await runPnpmOp(ctx, hooks, ['add', parsed.normalized])
+  const run = await runPnpmOp(ctx, hooks, ['add', parsed.normalized, ...(req.queueTarget ? ['--save-exact'] : [])],
+    undefined, Boolean(req.queueTarget))
   progressPhase(ctx, hooks, 'verifying')
+
+  if (req.queueTarget) {
+    const currentDir = env.getProfileDir(ctx.profile)
+    if (!matchesQueueDirectory(req.queueTarget, currentDir)) {
+      return fail(ctx, hooks, '安装过程中目标配置发生变化，无法核对结果，请检查原配置')
+    }
+  }
 
   ctx.cached = null
   const afterRecords = await safeList(ctx.profile, ctx, hooks)
@@ -1157,7 +1194,9 @@ async function opInstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest): 
     : afterRecords.find((rec) => rec.installed && rec.spec === parsed.normalized)
       ?? afterRecords.find((rec) => rec.installed && (!before.has(rec.name) || before.get(rec.name) !== rec.version
         || beforeByName.get(rec.name)?.spec !== rec.spec)) ?? null
-  const stateVerified = candidate && targetSatisfied({
+  const queueSavedExact = !req.queueTarget || Boolean(expected && npmVersion &&
+    readProfilePkg(ctx.profileDir)?.dependencies?.[expected] === npmVersion)
+  const stateVerified = queueSavedExact && candidate && targetSatisfied({
     present: candidate.installed, before: before.get(candidate.name) ?? null, after: candidate.version,
     wanted: npmVersion, commandSucceeded: run.code === 0, buildWarning,
     changedSource: beforeByName.get(candidate.name)?.spec !== candidate.spec
@@ -1167,6 +1206,7 @@ async function opInstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest): 
       : run.timedOut ? '安装超时，已终止'
       : run.incompatible.length ? '与当前 DSH 不兼容'
       : run.code !== 0 ? errorSummary(run.log) || '安装命令未成功'
+      : !queueSavedExact ? `未核实依赖记录固定为 ${npmVersion}`
       : npmVersion ? `未核实目标版本 ${npmVersion}` : '未核实指定插件已装入当前配置'
     const previous = candidate ? beforeByName.get(candidate.name) : null
     if (candidate?.installed && (!previous?.installed || previous.version !== candidate.version || previous.spec !== candidate.spec)) {
@@ -1595,6 +1635,32 @@ async function opInstallManifest(
   }
 
   for (const warning of pv.warnings) logSystem(ctx, hooks, `提醒：${warning}`)
+
+  // Selected sync is always separate from pnpm installation; no implicit writes to existing packages.
+  if (req.specs !== undefined) {
+    if (cancelled.has(ctx.opId)) return fail(ctx, hooks, '操作已取消')
+    if (realpathSync(env.getProfileDir(ctx.profile)) !== ctx.profileDir) {
+      return fail(ctx, hooks, '目标 profile 目录已变化，没有修改任何插件')
+    }
+    const before = getBundles(ctx.profileDir)
+    const plan = planManifestLoadSync(pv.differences, req.specs, before)
+    if (!plan.ok) return fail(ctx, hooks, plan.error)
+    if (!backupProfilePkg(ctx.profileDir)) return fail(ctx, hooks, '未能备份当前配置，没有修改任何插件')
+    const write = setBundles(ctx.profileDir, plan.bundles)
+    if (!write.ok) return fail(ctx, hooks, write.error ?? '未能保存加载列表')
+    reportBundleDiff(ctx, hooks, before, plan.bundles)
+    ctx.cached = null
+    return finish(ctx, hooks, {
+      ok: true,
+      code: 0,
+      message: `已将 ${plan.names.length} 个选定插件移出加载列表；未修改安装版本`,
+      restartRequired: true
+    })
+  }
+
+  if (pv.differences.length) {
+    logSystem(ctx, hooks, `保留 ${pv.differences.length} 个有差异的已装插件，未覆盖现有配置`)
+  }
 
   /* 3. 全都装过了 */
   if (pv.missing.length === 0) {

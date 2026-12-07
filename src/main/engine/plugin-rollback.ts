@@ -18,6 +18,9 @@ export interface RollbackPoint {
   installedSpec: string
   disabled: boolean
   bundlePosition: number
+  installedInBundles?: boolean
+  batchId?: string
+  savedAt?: number
   previous: string | null
   next: string | null
 }
@@ -34,6 +37,10 @@ function isPoint(value: unknown): value is RollbackPoint {
     p.version !== p.installedVersion && validString(p.installedSpec, VERSION_SPEC, 129) &&
     typeof p.disabled === 'boolean' && typeof p.bundlePosition === 'number' &&
     Number.isSafeInteger(p.bundlePosition) && p.bundlePosition >= -1 &&
+    (p.installedInBundles === undefined || typeof p.installedInBundles === 'boolean') &&
+    ((p.batchId === undefined && p.savedAt === undefined) ||
+      (validString(p.batchId, ROLLBACK_ID, 36) && typeof p.savedAt === 'number' &&
+        Number.isSafeInteger(p.savedAt) && p.savedAt > 0 && p.savedAt <= 8_640_000_000_000_000)) &&
     (p.previous === null || validString(p.previous, NAME, 214)) &&
     (p.next === null || validString(p.next, NAME, 214))
 }
@@ -85,7 +92,7 @@ export function saveRollbackPoints(profileDir: string, entries: readonly Rollbac
   }
 }
 
-type Candidate = Pick<PluginRecord, 'name' | 'version' | 'spec' | 'installed' | 'builtin' | 'sourceKind' | 'disabled' | 'disabledInPatch'>
+type Candidate = Pick<PluginRecord, 'name' | 'version' | 'spec' | 'installed' | 'builtin' | 'sourceKind' | 'disabled' | 'disabledInPatch' | 'inBundles'>
 
 function isDirectNpm(record: Candidate): boolean {
   return record.installed && !record.builtin && !record.disabledInPatch && record.sourceKind === 'npm' &&
@@ -97,18 +104,31 @@ export function rollbackPoint(before: Candidate, after: Candidate, bundles: read
   if (!isDirectNpm(before) || !isDirectNpm(after) || before.name !== after.name ||
       !before.version || !after.version || before.version === after.version) return null
   const bundlePosition = bundles.indexOf(before.name)
+  if (bundlePosition !== bundles.lastIndexOf(before.name)) return null
   const neighbor = (index: number) => validString(bundles[index], NAME, 214) ? bundles[index] : null
   return {
     id: randomUUID(), name: before.name, version: before.version, installedVersion: after.version,
-    installedSpec: after.spec, disabled: after.disabled, bundlePosition,
+    installedSpec: after.spec, disabled: after.disabled, bundlePosition, installedInBundles: after.inBundles,
     previous: bundlePosition > 0 ? neighbor(bundlePosition - 1) : null,
     next: bundlePosition >= 0 ? neighbor(bundlePosition + 1) : null
   }
 }
 
+export function rollbackBatch(
+  updates: readonly { before: Candidate; after: Candidate }[], bundles: readonly string[]
+): RollbackPoint[] {
+  const batchId = randomUUID()
+  const savedAt = Date.now()
+  return updates.flatMap(({ before, after }) => {
+    const point = rollbackPoint(before, after, bundles)
+    return point ? [{ ...point, batchId, savedAt }] : []
+  })
+}
+
 export function matchesRollbackPoint(point: RollbackPoint, current: Candidate): boolean {
   return isDirectNpm(current) && current.name === point.name && current.version === point.installedVersion &&
-    current.spec === point.installedSpec && current.disabled === point.disabled
+    current.spec === point.installedSpec && current.disabled === point.disabled &&
+    current.inBundles === (point.installedInBundles ?? (point.bundlePosition >= 0))
 }
 
 export function restoreBundlePosition(current: readonly string[], point: RollbackPoint): string[] {
@@ -134,8 +154,16 @@ export async function executeRollback(point: RollbackPoint, runtime: RestoreRunt
   const before = runtime.readState()
   const fail = (message: string, actual = before.target?.version ?? null, changed = false, bundlesChanged = false) =>
     ({ ok: false, changed, actual, bundlesChanged, message })
-  if (!before.target || !matchesRollbackPoint(point, before.target)) {
+  if (!before.target || !matchesRollbackPoint(point, before.target) ||
+      before.bundles.indexOf(point.name) !== before.bundles.lastIndexOf(point.name) ||
+      before.bundles.includes(point.name) !== before.target.inBundles) {
     return fail('此回退点已过期或插件状态已改变，未执行回退')
+  }
+  // pnpm add can also reconcile an unrelated exact dependency after a partial update.
+  const drifted = Object.entries(before.dependencies).find(([name, spec]) =>
+    name !== point.name && typeof spec === 'string' && EXACT.test(spec) && before.versions.get(name) !== spec)
+  if (drifted) {
+    return fail(`${drifted[0]} 的依赖声明与实际安装版本不一致。请先处理该依赖，再回退`)
   }
   if (!runtime.backup()) return fail('未能备份当前配置，未执行回退')
 

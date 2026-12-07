@@ -31,6 +31,7 @@ import type {
 import { api, toMessage } from '../api'
 import { useConsole } from '../lib/store'
 import { AppearanceSettings } from './AppearanceSettings'
+import { UpdateReminderSettings, WorkbenchHealth } from './WorkbenchSettings'
 import {
   DIAGNOSTICS_HINT,
   EnvDiagnostics,
@@ -435,6 +436,7 @@ export function SettingsDialog() {
                   ref={envGroupRef}
                 >
                   <div className="section-title">环境</div>
+                  <WorkbenchHealth key={state.activeProfile ?? 'none'} profile={state.activeProfile} />
 
             <label className="field">
               <span className="field__label">DSH_HOME</span>
@@ -793,6 +795,7 @@ export function SettingsDialog() {
           {section === 'general' ? (
             <div className="settings__group">
               <div className="section-title">常规</div>
+              <UpdateReminderSettings />
 
               <label className="field">
                 <span className="field__label">默认 profile</span>

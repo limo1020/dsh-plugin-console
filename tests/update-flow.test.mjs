@@ -121,6 +121,21 @@ test('renderer retries only the unchanged failed item, after a fresh confirmatio
   await Promise.resolve()
   assert.deepEqual(requests[1].targets, ['b'])
   assert.deepEqual(requests[1].versions, { b: '1.1.0' })
+  assert.deepEqual(requests[1].updateFrom, { b: { version: '1.0.0', spec: '^1.0.0' } })
+})
+
+test('an external version or source change after confirmation skips the target without preparing a write', async () => {
+  for (const expected of [{ version: '0.9.0', spec: '^1.0.0' }, { version: '1.0.0', spec: '^0.9.0' }]) {
+    const f = engineFixture()
+    const result = await runPluginUpdate({
+      targets: ['a'], versions: { a: '1.1.0' }, updateFrom: { a: expected }
+    }, false, f.rt)
+    assert.deepEqual(f.commands, [])
+    assert.equal(f.prepared, 0)
+    assert.equal(result.ok, false)
+    assert.equal(result.updateOutcomes[0].status, 'skipped')
+    assert.equal(result.updateOutcomes[0].actual, '1.0.0')
+  }
 })
 
 test('renderer does not start an update if the selected profile changed after preview', async () => {

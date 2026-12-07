@@ -1,10 +1,11 @@
 import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { RefreshCw, Search, X } from 'lucide-react'
+import { Bookmark, RefreshCw, Search, X } from 'lucide-react'
 import type { MarketEntry, VersionOption } from '../../../shared/types'
 import { toMessage } from '../api'
 import { bundledPreview, cachedMarket, marketMatches, marketNeedsRefresh, preloadMarket, refreshMarket, sortMarket, type MarketSort } from '../lib/marketCatalog'
 import { useConsole } from '../lib/store'
 import { marketSpecOf } from '../lib/marketSpec'
+import { favoriteKey, localPreferencesStorage, readFavorites, saveFavorites } from '../lib/plugin-view-preferences'
 import { EmptyState } from './EmptyState'
 import { PluginIcon, monogramOf } from './PluginIcon'
 import PluginGallery from './PluginGallery'
@@ -453,6 +454,9 @@ export function MarketTab({ profile }: MarketTabProps) {
   const [query, setQuery] = useState('')
   const search = useDeferredValue(query.trim())
   const [category, setCategory] = useState('all')
+  const [favorites, setFavorites] = useState(() => readFavorites(localPreferencesStorage()))
+  const [favoritesOnly, setFavoritesOnly] = useState(false)
+  const favoritesToggle = useRef<HTMLButtonElement>(null)
   const [sort, setSort] = useState<MarketSort>('stars')
 
   /**
@@ -531,12 +535,14 @@ export function MarketTab({ profile }: MarketTabProps) {
   const all = list.plugins
   const partial = list === bundledPreview
 
+  const favoritesFilter = favoritesOnly ? favorites : null
   const filtered = useMemo(() => {
     const q = search.toLowerCase()
-    const ordered = sortMarket(all, sort)
-    return category === 'all' && !q ? ordered : ordered.filter((entry) =>
+    const matches = category === 'all' && !q && !favoritesFilter ? all : all.filter((entry) =>
+      (!favoritesFilter || favoritesFilter.has(favoriteKey(entry))) &&
       (category === 'all' || entry.categories.includes(category)) && marketMatches(entry, q))
-  }, [all, search, category, sort])
+    return sortMarket(matches, sort)
+  }, [all, search, category, sort, favoritesFilter])
 
   /** 过滤 + 排序后剩下多少条（下面虚拟滚动就按这个数撑高度） */
   const count = filtered.length
@@ -645,7 +651,7 @@ export function MarketTab({ profile }: MarketTabProps) {
       if (delta < -4) scroller.scrollTop = Math.max(0, scroller.scrollTop + delta - 8)
     }
     setRange({ start: 0, end: PAGE, offset: 0 })
-  }, [search, category, sort])
+  }, [search, category, sort, favoritesOnly])
 
   /** 真正挂进 DOM 的只有这一段 */
   const visible = filtered.slice(range.start, range.end)
@@ -662,6 +668,7 @@ export function MarketTab({ profile }: MarketTabProps) {
     }
     const back = lastTriggerRef.current
     if (back && document.contains(back)) back.focus()
+    else if (back) favoritesToggle.current?.focus()
   }, [open])
 
   const closeDetail = useCallback(() => {
@@ -746,6 +753,19 @@ export function MarketTab({ profile }: MarketTabProps) {
     setOpen(entry)
   }
 
+  const toggleFavorite = (entry: MarketEntry, fromCard = false) => {
+    const key = favoriteKey(entry)
+    const next = new Set(favorites)
+    const removing = next.delete(key)
+    if (!removing) next.add(key)
+    if (!saveFavorites(localPreferencesStorage(), next)) {
+      actions.toast('warn', '收藏未保存', '本地存储不可用或收藏已达上限')
+      return
+    }
+    if (removing && favoritesOnly && fromCard) favoritesToggle.current?.focus()
+    setFavorites(next)
+  }
+
   const { categories, total } = list
   const catLabel = (id: string) => labelOf(id, categories.find((c) => c.id === id)?.labels ?? {})
 
@@ -786,6 +806,11 @@ export function MarketTab({ profile }: MarketTabProps) {
           </select>
         </label>
 
+        <button type="button" className="btn btn--sm btn--ghost" ref={favoritesToggle}
+          aria-pressed={favoritesOnly} onClick={() => setFavoritesOnly((value) => !value)} title="仅显示本机收藏">
+          <Bookmark size={14} fill={favoritesOnly ? 'currentColor' : 'none'} aria-hidden="true" /> 收藏{favorites.size ? ` ${favorites.size}` : ''}
+        </button>
+
         <div className="mkt__sorts" role="group" aria-label="排序方式">
           {SORTS.map((s) => (
             <button
@@ -814,7 +839,7 @@ export function MarketTab({ profile }: MarketTabProps) {
       </div>
 
       <p className="mkt__status">
-        <span>{partial && (search || category !== 'all') ? '正在读取完整目录…' :
+        <span>{partial && (search || category !== 'all' || favoritesOnly) ? '正在读取完整目录…' :
           `共 ${total} 条${partial || filtered.length === total ? '' : `，筛出 ${filtered.length} 条`}`}</span>
         <span className="mkt__dot" aria-hidden="true">·</span>
         <span>目录日期 {list.updated || '未知'}</span>
@@ -834,8 +859,8 @@ export function MarketTab({ profile }: MarketTabProps) {
         <EmptyState
           compact
           icon="⌕"
-          title={search ? `没有匹配「${search}」的插件` : '这个分类下没有插件'}
-          action={{ label: '清空筛选', onClick: () => { setQuery(''); setCategory('all') } }}
+          title={search ? `没有匹配「${search}」的插件` : favoritesOnly ? '没有匹配的收藏插件' : '这个分类下没有插件'}
+          action={{ label: '清空筛选', onClick: () => { setQuery(''); setCategory('all'); setFavoritesOnly(false) } }}
         />
       ) : null}
 
@@ -849,6 +874,7 @@ export function MarketTab({ profile }: MarketTabProps) {
             <ul className="mkt__grid mkt__grid--win" style={{ transform: `translateY(${range.offset}px)` }}>
               {visible.map((entry) => {
                 const installedNow = isInstalled(entry)
+                const favorite = favorites.has(favoriteKey(entry))
                 const cats = entry.categories.map((c) => catLabel(c))
                 return (
                   <li className="mkt__card" key={`${entry.name}@${entry.owner}`}>
@@ -876,6 +902,11 @@ export function MarketTab({ profile }: MarketTabProps) {
                     </button>
 
                     <div className="mkt__card-act">
+                      <button type="button" className="icon-btn" aria-pressed={favorite}
+                        aria-label={`收藏 ${entry.name}`} title={favorite ? '取消收藏' : '收藏插件'}
+                        onClick={() => toggleFavorite(entry, true)}>
+                        <Bookmark size={15} fill={favorite ? 'currentColor' : 'none'} aria-hidden="true" />
+                      </button>
                       {installedNow ? (
                         <span
                           className="badge badge--ok"
@@ -959,6 +990,11 @@ export function MarketTab({ profile }: MarketTabProps) {
             </div>
 
             <div className="mkt__sheet-actions">
+              <button type="button" className="btn btn--ghost" aria-pressed={favorites.has(favoriteKey(open))}
+                aria-label={`收藏 ${open.name}`} onClick={() => toggleFavorite(open)}>
+                <Bookmark size={14} fill={favorites.has(favoriteKey(open)) ? 'currentColor' : 'none'} aria-hidden="true" />
+                {favorites.has(favoriteKey(open)) ? '已收藏' : '收藏'}
+              </button>
               {isInstalled(open) ? (
                 <span className="mkt__sheet-note">已经装在 {profile} 里了，要动版本就用右边的「换版本」。</span>
               ) : (

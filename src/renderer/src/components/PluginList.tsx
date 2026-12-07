@@ -1,25 +1,34 @@
-import { useState } from 'react'
-import { Download, Layers3, Plus, RefreshCw, RotateCw, X } from 'lucide-react'
+import { useState, type Ref } from 'react'
+import { ChevronDown, Download, Plus, RefreshCw, RotateCw, Search, X } from 'lucide-react'
 import { FILTERS, useConsole } from '../lib/store'
 import { isUpdateTarget } from '../lib/plugin-update-actions'
 import { percentOf } from '../lib/format'
 import { EmptyState } from './EmptyState'
 import { GapStrip, loadsAfterRestart } from './GapStrip'
 import { PluginRow } from './PluginRow'
+import { ProfilePicker } from './ProfilePicker'
+import { RecoveryOverview } from './RecoveryOverview'
+import { isLocalPluginSource } from '../lib/plugin-view-preferences'
+import '../styles/plugin-list-filters.css'
 
-export function PluginList() {
+export function PluginList({ searchRef, profileRef }: {
+  searchRef: Ref<HTMLInputElement>
+  profileRef: Ref<HTMLSelectElement>
+}) {
   const { state, actions, visible, counts } = useConsole()
   const [exporting, setExporting] = useState(false)
+  const [loadMapOpen, setLoadMapOpen] = useState(false)
   const installed = state.plugins.filter((plugin) => plugin.installed && !plugin.builtin)
   const loaded = installed.filter(loadsAfterRestart).length
   const canExport = installed.some((plugin) => plugin.removable &&
-    !['link', 'file', 'workspace'].includes(plugin.sourceKind))
+    !isLocalPluginSource(plugin.sourceKind))
   const busy = state.op !== null
   const checking = state.check?.running ?? false
   const pickable = visible.filter((p) => p.removable).map((p) => p.name)
   const picks = new Set(state.picks)
   const selected = state.plugins.filter((p) => picks.has(p.name))
   const visiblePicks = pickable.filter((name) => picks.has(name)).length
+  const hiddenPicks = selected.length - visiblePicks
   const allPicked = pickable.length > 0 && visiblePicks === pickable.length
   const filter = FILTERS.find((view) => view.key === state.filter)
   const progress = state.check ? percentOf(state.check.done, state.check.total) : 0
@@ -31,44 +40,60 @@ export function PluginList() {
 
   return (
     <section className="plist" aria-label="插件库">
-      <header className="page-heading">
-        <div>
-          <h1>插件库</h1>
-          <p>{state.ready ? `${installed.length} 个已安装插件` : '正在检测 DSH 环境…'}</p>
+      <header className="library-heading">
+        <div className="library-heading__context">
+          <span>配置</span>
+          <ProfilePicker selectRef={profileRef} className="library-profile" />
         </div>
-        <button type="button" className="btn btn--primary" onClick={() => actions.setView('install')}>
-          <Plus size={16} /> 安装插件
-        </button>
-      </header>
-
-      {installed.length ? (
-        <section className="load-overview" aria-label="重启后加载的已安装插件">
-          <div className="load-overview__readout">
-            <span className="load-overview__label"><Layers3 size={15} strokeWidth={1.65} /> 重启后加载</span>
-            <strong className="load-overview__value mono">{loaded}<span> / {installed.length}</span></strong>
-          </div>
-          <div className="load-overview__graph">
-            <GapStrip plugins={installed} onPick={(rec) => {
-              actions.setSearch('')
-              actions.setFilter('all')
-              actions.select(rec.id)
-            }} />
-            <div className="load-overview__legend">
-              <span>实心 · 将加载 {loaded}</span><span>空心 · 不加载 {installed.length - loaded}</span>
+        <div className="library-heading__main">
+          <div>
+            <h1>插件库</h1>
+            <div className="library-summary">
+              {!state.ready ? <span>正在检测 DSH 环境…</span> : <>
+                <span><strong>{installed.length}</strong> 个已安装</span>
+                <span aria-hidden="true">·</span>
+                {installed.length ? (
+                  <details className="library-loadmap" open={loadMapOpen}
+                    onToggle={(event) => setLoadMapOpen(event.currentTarget.open)}>
+                    <summary><strong>{loaded}</strong> 个将在重启后加载 <ChevronDown size={13} aria-hidden="true" /></summary>
+                    {loadMapOpen ? <div className="library-loadmap__body">
+                      <p>加载顺序 · 点击方块查看插件</p>
+                      <GapStrip plugins={installed} onPick={(rec) => {
+                        actions.setSearch('')
+                        actions.setFilter('all')
+                        actions.select(rec.id)
+                        setLoadMapOpen(false)
+                      }} />
+                      <p>{loaded} 个将加载 · {installed.length - loaded} 个不加载</p>
+                    </div> : null}
+                  </details>
+                ) : <span>0 个将在重启后加载</span>}
+              </>}
             </div>
           </div>
-        </section>
-      ) : null}
+          <button type="button" className="btn btn--primary library-heading__install" onClick={() => actions.setView('install')}>
+            <Plus size={16} /> 安装插件
+          </button>
+        </div>
+      </header>
 
-      <div className="library-controls">
-        <nav className="library-tabs" aria-label="插件筛选">
-          {FILTERS.map((item) => (
-            <button type="button" key={item.key} className="library-tabs__item"
-              aria-pressed={state.filter === item.key} onClick={() => actions.setFilter(item.key)} title={item.hint}>
-              {item.label}<span className="library-tabs__count mono">{counts[item.key]}</span>
-            </button>
-          ))}
-        </nav>
+      <div className="library-command">
+        <div className="library-search">
+          <Search size={16} aria-hidden="true" />
+          <input ref={searchRef} type="search" className="input" value={state.search} maxLength={256}
+            aria-label="搜索插件" aria-keyshortcuts="Control+K Meta+K" data-search-input="true"
+            placeholder="搜索插件" spellCheck={false}
+            onChange={(event) => actions.setSearch(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && state.search && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                event.stopPropagation()
+                actions.setSearch('')
+              }
+            }} />
+          {state.search ? <button type="button" className="icon-btn" title="清空搜索" aria-label="清空搜索"
+            onClick={() => actions.setSearch('')}><X size={14} /></button> : <kbd className="kbd" aria-hidden="true">Ctrl K</kbd>}
+        </div>
         <div className="library-tools">
           <button type="button" className="btn btn--sm" disabled={busy || checking || !state.plugins.length}
             onClick={() => void actions.checkUpdates()}>
@@ -88,6 +113,18 @@ export function PluginList() {
         </div>
       </div>
 
+      <div className="library-controls">
+        <nav className="library-tabs" aria-label="插件筛选">
+          {FILTERS.map((item) => (
+            <button type="button" key={item.key} className="library-tabs__item"
+              aria-pressed={state.filter === item.key} onClick={() => actions.setFilter(item.key)} title={item.hint}>
+              {item.label}<span className="library-tabs__count mono">{counts[item.key]}</span>
+            </button>
+          ))}
+        </nav>
+        <RecoveryOverview key={state.activeProfile ?? ''} />
+      </div>
+
       {checking ? (
         <div className="library-progress" role="status">
           <progress max={100} value={progress} aria-label="检查进度" />
@@ -98,7 +135,7 @@ export function PluginList() {
 
       {selected.length ? (
         <div className="library-batch">
-          <span>已选 {selected.length} 项</span>
+          <span>已选 {selected.length} 项{hiddenPicks > 0 ? ` · ${hiddenPicks} 项不在当前筛选内` : ''}</span>
           <button type="button" className="btn btn--sm" disabled={busy || checking || !selected.some(isUpdateTarget)}
             onClick={() => void actions.updateSelected()}>更新</button>
           <button type="button" className="btn btn--sm" disabled={busy || !selected.some((p) => p.installed && p.disabled)}
@@ -116,7 +153,7 @@ export function PluginList() {
         <div className="plist__head" role="row">
           <span role="columnheader" className="plist__pick">
             <input type="checkbox" checked={allPicked} disabled={!pickable.length}
-              aria-label="全选可批量操作的插件" ref={(node) => { if (node) node.indeterminate = visiblePicks > 0 && !allPicked }}
+              aria-label="全选当前筛选结果中可批量操作的插件" ref={(node) => { if (node) node.indeterminate = visiblePicks > 0 && !allPicked }}
               onChange={(event) => {
                 const current = new Set(state.picks)
                 for (const name of pickable) {

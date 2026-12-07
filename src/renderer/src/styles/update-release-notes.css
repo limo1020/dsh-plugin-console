@@ -1,0 +1,28 @@
+.update-release-notes {
+  margin-top: 7px;
+  color: var(--fg-0);
+  font-size: 12px;
+}
+.update-release-notes > summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--accent);
+  border-radius: 3px;
+}
+.update-release-notes__fallback, .update-release-notes__source {
+  margin-top: 4px;
+  color: var(--fg-2);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.update-release-notes__entry {
+  border-top: 1px solid var(--border-soft);
+  margin-top: 6px;
+  padding-top: 7px;
+  overflow-wrap: anywhere;
+}
+.update-release-notes__entry p {
+  color: var(--fg-1);
+  margin-top: 3px;
+  white-space: pre-wrap;
+}

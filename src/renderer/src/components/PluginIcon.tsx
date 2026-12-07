@@ -22,6 +22,7 @@ export interface PluginIconProps {
   /** 圆角（px），默认 6 */
   radius?: number
   className?: string
+  localOnly?: boolean
 }
 
 /* ------------------------------------------------------------------ *
@@ -32,19 +33,21 @@ export interface PluginIconProps {
 const iconCache = new Map<string, string | null>()
 const inflight = new Map<string, Promise<string | null>>()
 
-function keyOf(profile: string, name: string): string {
-  return `${profile}\u0000${name}`
+function keyOf(profile: string, name: string, localOnly: boolean): string {
+  return `${profile}\u0000${name}\u0000${localOnly ? 'local' : 'all'}`
 }
 
-function cachedIcon(profile: string, name: string): string | null | undefined {
-  const key = keyOf(profile, name)
-  return iconCache.has(key) ? (iconCache.get(key) ?? null) : undefined
+function cachedIcon(profile: string, name: string, localOnly: boolean): string | null | undefined {
+  const cached = iconCache.get(keyOf(profile, name, localOnly))
+  if (cached !== undefined || !localOnly) return cached
+  return iconCache.get(keyOf(profile, name, false)) || undefined
 }
 
-function requestIcon(profile: string, name: string): Promise<string | null> {
-  const key = keyOf(profile, name)
-  if (iconCache.has(key)) return Promise.resolve(iconCache.get(key) ?? null)
+function requestIcon(profile: string, name: string, localOnly: boolean): Promise<string | null> {
+  const known = cachedIcon(profile, name, localOnly)
+  if (known !== undefined) return Promise.resolve(known)
 
+  const key = keyOf(profile, name, localOnly)
   const going = inflight.get(key)
   if (going) return going
 
@@ -55,7 +58,7 @@ function requestIcon(profile: string, name: string): Promise<string | null> {
         iconCache.set(key, null)
         return null
       }
-      const res = await dsh.pluginIcon(profile, name)
+      const res = await dsh.pluginIcon(profile, name, localOnly)
       const url = res && res.ok && typeof res.dataUrl === 'string' && res.dataUrl ? res.dataUrl : null
       iconCache.set(key, url)
       return url
@@ -72,8 +75,8 @@ function requestIcon(profile: string, name: string): Promise<string | null> {
 }
 
 /** 忘了缓存（比如 <img> onError，说明这个 dataUrl 实际不能用） */
-function forgetIcon(profile: string, name: string): void {
-  iconCache.set(keyOf(profile, name), null)
+function forgetIcon(profile: string, name: string, localOnly: boolean): void {
+  iconCache.set(keyOf(profile, name, localOnly), null)
 }
 
 /* ------------------------------------------------------------------ *
@@ -95,25 +98,25 @@ export function monogramOf(name: string): string {
  * 组件
  * ------------------------------------------------------------------ */
 
-export function PluginIcon({ profile, name, size = 22, radius = 6, className }: PluginIconProps) {
+export function PluginIcon({ profile, name, size = 22, radius = 6, className, localOnly = false }: PluginIconProps) {
   /** undefined = 还没结果（加载中）；null = 确认没有图；string = dataUrl */
-  const [dataUrl, setDataUrl] = useState<string | null | undefined>(() => cachedIcon(profile, name))
+  const [dataUrl, setDataUrl] = useState<string | null | undefined>(() => cachedIcon(profile, name, localOnly))
 
   useEffect(() => {
-    const known = cachedIcon(profile, name)
+    const known = cachedIcon(profile, name, localOnly)
     if (known !== undefined) {
       setDataUrl(known)
       return
     }
     let alive = true
     setDataUrl(undefined)
-    void requestIcon(profile, name).then((url) => {
+    void requestIcon(profile, name, localOnly).then((url) => {
       if (alive) setDataUrl(url)
     })
     return () => {
       alive = false
     }
-  }, [profile, name])
+  }, [profile, name, localOnly])
 
   const box = { width: size, height: size, borderRadius: radius } as const
   const cls = className ? ` ${className}` : ''
@@ -130,7 +133,7 @@ export function PluginIcon({ profile, name, size = 22, radius = 6, className }: 
         draggable={false}
         data-icon-state="ready"
         onError={() => {
-          forgetIcon(profile, name)
+          forgetIcon(profile, name, localOnly)
           setDataUrl(null)
         }}
       />

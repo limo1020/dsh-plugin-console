@@ -140,6 +140,7 @@ export async function runPluginUpdate(req: OpRequest, all: boolean, runtime: Upd
   const wanted = new Map<string, string>()
   const links: string[] = []
   const outcomes = new Map<string, PluginUpdateOutcome>()
+  const reasons = new Set<string>()
   const record = (name: string, status: PluginUpdateOutcome['status'], actual: string | null, detail?: string) => {
     outcomes.set(name, {
       name, status, before: before.get(name) ?? null, target: wanted.get(name) ?? pinned.get(name) ?? null, actual,
@@ -158,18 +159,27 @@ export async function runPluginUpdate(req: OpRequest, all: boolean, runtime: Upd
       restartRequired: false, updateOutcomes: [...outcomes.values()] })
   }
 
-  runtime.prepare()
   for (const name of targets) {
     if (heldSet.has(name)) continue
     const rec = pool.get(name) ?? null
     if (!rec) {
       record(name, 'skipped', before.get(name) ?? null, '当前配置已找不到这个插件')
+      reasons.add('部分插件已从当前配置移除')
       runtime.log(`跳过 ${name}：清单里找不到这个包`)
       continue
     }
     if (rec.builtin) {
       record(name, 'skipped', rec.version, '内置插件随 DSH 发布，不能单独更新')
+      reasons.add('内置插件不能单独更新')
       runtime.log(`跳过 ${name}：官方内置包随 DSH 发布，不能单独更新`)
+      continue
+    }
+    const expected = req.updateFrom && Object.hasOwn(req.updateFrom, name) ? req.updateFrom[name] : undefined
+    if (expected && (!rec.installed || rec.version !== expected.version || rec.spec !== expected.spec)) {
+      const reason = '已安装版本或来源已改变，请重新预览更新'
+      record(name, 'skipped', rec.version, reason)
+      reasons.add(reason)
+      runtime.log(`跳过 ${name}：${reason}`)
       continue
     }
     if (rec.sourceKind === 'link' || rec.sourceKind === 'workspace') {
@@ -229,8 +239,7 @@ export async function runPluginUpdate(req: OpRequest, all: boolean, runtime: Upd
   let updated = 0
   let needsRestart = false
   let commandWarning = false
-  const reasons = new Set<string>()
-  if (failures) reasons.add('部分目标不存在或由 DSH 内置，不可单独更新')
+  if (installArgs.length || links.length) runtime.prepare()
   if (installArgs.length) {
     const bundlesBefore = runtime.bundles()
     runtime.log(`开始更新 ${touched.length} 个包`)
@@ -283,7 +292,8 @@ export async function runPluginUpdate(req: OpRequest, all: boolean, runtime: Upd
           : run.incompatible.length ? '与当前 DSH 不兼容'
           : want && !targetSatisfied({ present: rec?.installed === true, before: from, after: to, wanted: want, commandSucceeded: true, buildWarning: false })
             ? `未达到指定版本 ${want}` : '无法核实更新结果'
-        const why = runtime.sanitize([reason, disappeared ? '原版本已不在磁盘上' : '', !isCancelled ? commandError : '']
+        const sourceDrift = changedSource && from === to && rec?.installed ? '依赖声明已变更，磁盘版本仍相同' : ''
+        const why = runtime.sanitize([reason, disappeared ? '原版本已不在磁盘上' : sourceDrift, !isCancelled ? commandError : '']
           .filter(Boolean).join('；')).slice(0, 340)
         // A stopped or failed command can still write files. Report the actual version
         // without marking that package as safe to retry automatically.

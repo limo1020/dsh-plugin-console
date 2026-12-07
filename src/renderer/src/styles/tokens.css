@@ -18,7 +18,11 @@
   --accent-default: #ededed;
   --accent-default-hi: #ffffff;
   --accent-fg: #151515;
-  --selection: #2b2b2b;
+  --selection: #292929;
+  --workbench-chrome: #171717;
+  --workbench-surface: #1d1d1d;
+  --workbench-well: #161616;
+  --workbench-elevation: 0 2px 8px #0003;
   --ok: #aec88e;
   --warn: #e5b26e;
   --danger: #f3a49b;
@@ -57,10 +61,11 @@
   --fs-body2: var(--fs-sm);
   --fs-caption: var(--fs-sm);
   --fs-meta2: var(--fs-xs);
+  /* Short corner scale: rectangular controls, no pill-shaped action buttons. */
   --radius-xs: 3px;
-  --radius-sm: 5px;
-  --radius-md: 7px;
-  --radius-lg: 8px;
+  --radius-sm: 4px;
+  --radius-md: 5px;
+  --radius-lg: 6px;
   --radius-pill: 999px;
   --r-xs: var(--radius-xs);
   --r-sm: var(--radius-sm);
@@ -84,9 +89,12 @@
   --sp-4: var(--space-4);
   --sp-5: var(--space-5);
   --sp-6: var(--space-6);
-  --dur-instant: 60ms;
-  --dur-fast: 110ms;
-  --dur-base: 160ms;
+  --dur-instant: 50ms;
+  --dur-fast: 90ms;
+  --dur-base: 135ms;
+  --travel-press: 1px;
+  --travel-reveal: 3px;
+  --dur-disclosure: var(--dur-fast);
   --dur-layout: 220ms;
   --ease-out: cubic-bezier(.22, 1, .36, 1);
   --ease-in-out: cubic-bezier(.4,0,.2,1);
@@ -136,6 +144,10 @@
   --accent-default-hi: #111111;
   --accent-fg: #fff;
   --selection: #ededed;
+  --workbench-chrome: #f5f5f5;
+  --workbench-surface: #fff;
+  --workbench-well: #f4f4f4;
+  --workbench-elevation: 0 2px 9px #0000000b;
   --ok: #496536;
   --warn: #885719;
   --danger: #a3342b;
@@ -158,6 +170,9 @@
   --dur-fast: 65ms;
   --dur-base: 90ms;
   --dur-layout: 90ms;
+  --travel-press: 0px;
+  --travel-reveal: 0px;
+  --dur-disclosure: 0ms;
 }
 
 :root[data-motion="off"] {
@@ -165,6 +180,9 @@
   --dur-fast: 0ms;
   --dur-base: 0ms;
   --dur-layout: 0ms;
+  --travel-press: 0px;
+  --travel-reveal: 0px;
+  --dur-disclosure: 0ms;
 }
 
 /* Keep the static loading symbols visible when decorative motion is disabled. */
@@ -179,6 +197,9 @@
     --dur-fast: 0ms;
     --dur-base: 0ms;
     --dur-layout: 0ms;
+    --travel-press: 0px;
+    --travel-reveal: 0px;
+    --dur-disclosure: 0ms;
   }
 
   :is(.spinner, .progress--indeterminate .progress__fill) { animation: none; }

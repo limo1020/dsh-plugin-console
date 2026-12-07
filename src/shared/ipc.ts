@@ -33,6 +33,8 @@ import type {
   ProvisionProgress,
   ProvisionResult,
   RegistryPackument,
+  ReleaseNoteRequest,
+  ReleaseNoteResult,
   RuntimeInfo,
   RuntimePayloadPart,
   RuntimeSourceInfo,
@@ -56,6 +58,7 @@ export const CH = {
   profiles: 'api:profiles',
   plugins: 'api:plugins',
   checkUpdates: 'api:check-updates',
+  releaseNotes: 'api:release-notes',
   registryLookup: 'api:registry-lookup',
   registrySearch: 'api:registry-search',
   parseSpec: 'api:parse-spec',
@@ -162,6 +165,7 @@ export interface DshConsoleApi {
   profiles(): Promise<ProfileSummary[]>
   plugins(profile: string, opts?: { sizeFor?: string; strict?: boolean; withConsoleMetadata?: boolean }): Promise<PluginRecord[]>
 
+  releaseNotes(profile: string, rows: readonly ReleaseNoteRequest[]): Promise<ReleaseNoteResult[]>
   checkUpdates(profile: string, names?: string[]): Promise<Record<string, PluginRecord>>
   registryLookup(profile: string, name: string): Promise<RegistryPackument>
   registrySearch(query: string, limit?: number): Promise<SearchHit[]>
@@ -187,7 +191,7 @@ export interface DshConsoleApi {
   ): Promise<VersionList>
 
   /** 插件图标（dataURL）；读不到返回 ok:false */
-  pluginIcon(profile: string, name: string): Promise<PluginIconResult>
+  pluginIcon(profile: string, name: string, localOnly?: boolean): Promise<PluginIconResult>
   /** 测代理连通性和延迟；输入可以是 7890 / 127.0.0.1:7890 / http://... */
   proxyTest(input: string): Promise<ProxyTestResult>
 

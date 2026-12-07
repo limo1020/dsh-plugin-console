@@ -217,7 +217,7 @@
 /* 高亮项（鼠标 hover 或键盘选中，二者是同一份状态） */
 .vpick__row--active {
   background: var(--bg-active);
-  box-shadow: inset 2px 0 0 0 var(--accent);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 .vpick__row:focus-visible {
@@ -268,7 +268,7 @@
   height: 18px;
   padding: 0 var(--space-2);
   border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-xs);
   font-size: var(--fs-xxs);
   line-height: 16px;
   white-space: nowrap;

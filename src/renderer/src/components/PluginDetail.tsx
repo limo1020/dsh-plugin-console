@@ -5,11 +5,12 @@
  * sizeBytes 为 null 时给「计算大小」→ actions.computeSize（再拉 deep:true）
  */
 
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { ArrowDownToLine, ArrowRight, ChevronDown, FolderOpen, Lock, RotateCcw, Trash2, X } from 'lucide-react'
 import type { PluginRecord, VersionOption } from '../../../shared/types'
 import { describeSource, describeUpdateKind, formatBytes, formatDateTime, formatRelativeTime, orDash } from '../lib/format'
 import { descFromCatalog, pluginDesc } from '../lib/desc'
+import { declaredDisableImpact, disableImpactNotice } from '../lib/disable-impact'
 import { hasUpdateError, useConsole } from '../lib/store'
 import { PluginIcon } from './PluginIcon'
 import { PluginGallery } from './PluginGallery'
@@ -48,6 +49,8 @@ export function PluginDetail() {
   const [galleryVisited, setGalleryVisited] = useState(false)
   const rec: PluginRecord | null =
     state.plugins.find((p) => p.id === state.selectedId) ?? null
+  const impactNotice = useMemo(() => rec && rec.installed && !rec.disabled && !rec.disabledInPatch
+    ? disableImpactNotice(declaredDisableImpact(state.plugins, [rec])) : undefined, [rec, state.plugins])
 
   if (!rec) return null
 
@@ -70,8 +73,13 @@ export function PluginDetail() {
   return (
     <aside className="detail" aria-label="插件详情">
       <div className="detail__head">
-        <PluginIcon profile={rec.profile} name={rec.name} size={44} radius={7} />
-        <div className="detail__title">
+        <div className="detail__topline">
+          <span>插件详情</span>
+          <button type="button" className="icon-btn detail__close" onClick={() => actions.select(null)}
+            aria-label="关闭详情" title="关闭详情 (Esc)"><X size={16} /></button>
+        </div>
+        <PluginIcon profile={rec.profile} name={rec.name} size={48} radius={5} localOnly={state.localInventoryIcons} />
+        <div className="detail__title detail-enter">
           <h2 className="detail__name" title={rec.name}>{rec.name}</h2>
           <div className="detail__meta">
             <span>{rec.builtin ? '官方内置' : source.label}</span>
@@ -79,8 +87,6 @@ export function PluginDetail() {
             {rec.updateHeld ? <span className="row-status">批量已锁定</span> : null}
           </div>
         </div>
-        <button type="button" className="icon-btn detail__close" onClick={() => actions.select(null)}
-          aria-label="关闭详情" title="关闭详情 (Esc)"><X size={16} /></button>
       </div>
 
       <div className="detail__body">
@@ -91,13 +97,19 @@ export function PluginDetail() {
             <Row k="原目录"><span className="mono selectable">{rec.brokenLink}</span></Row>
           </div>
         ) : null}
-        <div className="detail__section">
-          <h3>版本</h3>
-          <div className="detail__version mono">
-            <span title="当前版本">{orDash(rec.version)}</span>
+        <div className="detail__section detail__version-section detail-enter">
+          <h3 className="sr-only">版本</h3>
+          <div className="detail__version">
+            <div className="detail__version-part">
+              <span className="detail__version-label">当前版本</span>
+              <strong className="detail__version-number mono">{orDash(rec.version)}</strong>
+            </div>
             {rec.latestVersion && rec.latestVersion !== rec.version ? <>
               <ArrowRight size={15} aria-hidden="true" />
-              <span className={updatable ? 'detail__upd' : undefined} title="最新版本">{rec.latestVersion}</span>
+              <div className="detail__version-part">
+                <span className="detail__version-label">最新版本</span>
+                <strong className="detail__version-number mono">{rec.latestVersion}</strong>
+              </div>
             </> : null}
           </div>
           <Row k="检查时间">
@@ -120,15 +132,20 @@ export function PluginDetail() {
           </details> : null}
         </div> : null}
 
-        <details className="detail__section" open>
-          <summary><h3>来源</h3><ChevronDown size={15} /></summary>
-          <Row k="spec">
+        <details className="detail__section">
+          <summary><h3>来源和声明</h3><ChevronDown size={15} /></summary>
+          <Row k="安装来源"><span>{rec.builtin ? '官方内置' : source.label}</span></Row>
+          <Row k="配置声明">
             <span className="mono selectable">{orDash(rec.spec || rec.specVersion)}</span>
           </Row>
+          {rec.installedPackageName && rec.installedPackageName !== rec.name ? (
+            <Row k="实际包名"><span className="mono selectable">{rec.installedPackageName}</span></Row>
+          ) : null}
           {rec.remoteGitUrl &&
           (rec.sourceKind === 'file' || rec.sourceKind === 'link' || rec.sourceKind === 'workspace') ? (
             <Row k="远程出处">
               <span className="mono detail__spec selectable">{rec.remoteGitUrl}</span>
+              <span className="muted detail__aside">来自插件声明{rec.remoteFrom ? `（${rec.remoteFrom}）` : ''}，并非来源认证。</span>
             </Row>
           ) : null}
           {rec.homepage ? <Row k="主页"><Link url={rec.homepage} /></Row> : null}
@@ -144,6 +161,20 @@ export function PluginDetail() {
               ))}
             </div>
           ) : null}
+        </details>
+
+        <details className="detail__section">
+          <summary><h3>兼容性声明</h3><ChevronDown size={15} /></summary>
+          <Row k="本机 DSH"><span className="mono">{state.runtime?.runtimeVersion ?? '未检测到'}</span></Row>
+          {rec.declaredCompatibility?.engine ? (
+            <Row k="engines.dsh"><span className="mono selectable">{rec.declaredCompatibility.engine}</span></Row>
+          ) : null}
+          {rec.declaredCompatibility?.peers.map(({ name, requirement }) => (
+            <Row k="DSH 依赖" key={name}><span className="mono selectable">{name} · {requirement}</span></Row>
+          ))}
+          <p className="detail__desc muted">{rec.declaredCompatibility
+            ? '仅显示已安装版本的清单声明。是否可加载以当前 DSH 的检查和实际运行为准。'
+            : '未读到已安装版本的 DSH 声明，不能据此判断兼容。'}</p>
         </details>
 
         <details className="detail__section">
@@ -212,6 +243,7 @@ export function PluginDetail() {
               client {rec.hasClient ? '✓' : '×'} · server {rec.hasServer ? '✓' : '×'}
             </span>
           </Row>
+          {impactNotice ? <p className="detail__desc selectable">{impactNotice}</p> : null}
           {rec.disabledInPatch ? (
             <div className="banner banner--warn detail__note">
               <span aria-hidden="true">▲</span>

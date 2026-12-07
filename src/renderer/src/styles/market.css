@@ -141,7 +141,7 @@
   height: var(--mkt-card-h);
   background: var(--bg-1);
   border: 1px solid var(--border-soft);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 
@@ -209,15 +209,15 @@
   justify-content: center;
   font-family: var(--font-mono);
   font-weight: 600;
-  color: var(--accent);
-  background: var(--accent-soft);
-  border: 1px solid var(--accent-line);
+  color: var(--fg-1);
+  background: var(--bg-3);
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
 }
 
 .mkt__card-name {
-  font-family: var(--font-mono);
-  font-size: var(--fs-sm);
+  font-weight: 650;
+  font-size: var(--fs-md);
   color: var(--fg-0);
 }
 
@@ -248,7 +248,7 @@
   color: var(--fg-1);
   background: var(--bg-2);
   border: 1px solid var(--border-soft);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-xs);
 }
 
 /* 安装按钮浮在卡片右上角（在脸层之上，所以点它不会触发打开详情） */
@@ -259,6 +259,7 @@
   z-index: 2;
   display: flex;
   align-items: center;
+  gap: var(--space-1);
 }
 
 .mkt__card-flag {
@@ -332,7 +333,7 @@
 @keyframes mkt-rise {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(var(--travel-reveal));
   }
   to {
     opacity: 1;

@@ -1,6 +1,6 @@
 import { app, BrowserWindow, clipboard, ipcMain, shell, dialog } from 'electron'
 import { existsSync, statSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { dirname, isAbsolute } from 'node:path'
 import { CH, EV } from '../shared/ipc'
 import type {
   AppSettings,
@@ -27,6 +27,7 @@ import * as updates from './engine/updates'
 import * as spec from './engine/spec'
 import * as ops from './engine/ops'
 import * as net from './engine/net'
+import { loadRangeReleaseNotes, MAX_RELEASE_NOTE_LOOKUPS, readReleaseFeed } from './engine/release-notes'
 import * as settingsStore from './engine/settings'
 import * as dsh from './engine/dsh'
 import * as icon from './engine/icon'
@@ -126,6 +127,12 @@ function requireOpRequest(value: unknown): asserts value is OpRequest {
   }
   if ((value.kind === 'hold-update' || value.kind === 'unhold-update') &&
       (!Array.isArray(value.targets) || value.targets.length !== 1)) throw new Error('请选择一个插件')
+  const validQueuePath = (target: unknown) => typeof target === 'string' &&
+    target.length <= 32768 && isAbsolute(target) && !/[\u0000-\u001f]/.test(target)
+  if (value.queueTarget !== undefined && (value.kind !== 'install' || !isRecord(value.queueTarget) ||
+      !validQueuePath(value.queueTarget.dir) || !validQueuePath(value.queueTarget.realDir))) {
+    throw new Error('无效的安装队列目标')
+  }
   if (value.expectedName !== undefined && !packageName(value.expectedName)) throw new Error('无效的插件名')
   if (value.spec !== undefined && (typeof value.spec !== 'string' ||
       value.spec.length > (value.kind === 'install-manifest' ? 2 * 1024 * 1024 : 4096))) {
@@ -137,6 +144,14 @@ function requireOpRequest(value: unknown): asserts value is OpRequest {
           packageName(name) && typeof spec === 'string' && spec.length <= 2048 && !/[\u0000-\u001f]/.test(spec)))) {
       throw new Error('无效的插件版本或来源')
     }
+  }
+  const updateFrom = value.updateFrom
+  const validSource = (source: unknown) => typeof source === 'string' && source.length <= 4096 && !/[\u0000-\u001f]/.test(source)
+  if (updateFrom !== undefined && ((value.kind !== 'update' && value.kind !== 'update-all') ||
+      !isRecord(updateFrom) || Object.keys(updateFrom).length > 500 ||
+      !Object.entries(updateFrom).every(([name, row]) => packageName(name) && isRecord(row) &&
+        validSource(row.spec) && (row.version === null || validSource(row.version))))) {
+    throw new Error('无效的更新预览')
   }
 }
 
@@ -342,12 +357,30 @@ export function registerIpc(): void {
     for (const plugin of plugins) {
       if (held?.has(plugin.name)) plugin.updateHeld = true
       const point = points.get(plugin.name)
-      if (point && matchesRollbackPoint(point, plugin)) plugin.rollback = { id: point.id, version: point.version }
+      if (point && matchesRollbackPoint(point, plugin)) plugin.rollback = {
+        id: point.id, version: point.version, batchId: point.batchId, savedAt: point.savedAt
+      }
     }
     return annotateDescriptions(plugins)
   })
 
   /* ---------------- 更新检查 ---------------- */
+
+  handleConsoleIpc(CH.releaseNotes, async (_e, profile: unknown, rows: unknown) => {
+    requireProfileName(profile)
+    if (!Array.isArray(rows) || rows.length > MAX_RELEASE_NOTE_LOOKUPS) throw new Error('无效的更新说明请求')
+    const requests = rows.map((row) => {
+      if (!isRecord(row) || typeof row.name !== 'string' || row.name.length > 214 || !PACKAGE_NAME.test(row.name) ||
+          typeof row.before !== 'string' || row.before.length > 80 ||
+          typeof row.target !== 'string' || row.target.length > 80) throw new Error('无效的更新说明版本范围')
+      return { name: row.name, before: row.before, target: row.target }
+    })
+    if (!requests.length) return []
+    const installed = (await inventory.listPlugins(profile)).filter((plugin) => plugin.installed)
+    return loadRangeReleaseNotes(requests, installed, (url) => net.fetchWithRoute(url, {
+      redirect: 'error', credentials: 'omit', headers: { accept: 'application/vnd.github+json' }
+    }, readReleaseFeed, 4500))
+  })
 
   handleConsoleIpc(CH.checkUpdates, async (_e, profile: string, names?: string[]) => {
     const runId = `check-${Date.now()}-${++opSeq}`
@@ -504,8 +537,8 @@ export function registerIpc(): void {
 
   /* ---------------- 插件图标 ---------------- */
 
-  handleConsoleIpc(CH.pluginIcon, async (_e, profile: string, name: string) =>
-    icon.pluginIcon(profile, name)
+  handleConsoleIpc(CH.pluginIcon, async (_e, profile: string, name: string, localOnly?: unknown) =>
+    icon.pluginIcon(profile, name, localOnly === true)
   )
 
   /* ---------------- 插件市场（dshmarket 目录） ---------------- */

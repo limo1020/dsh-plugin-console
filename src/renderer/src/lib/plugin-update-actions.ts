@@ -57,7 +57,7 @@ export function createPluginUpdateActions({
       title: `${labelWithCount}？`,
       message: `配置：${profile}。请核对计划安装的版本。`,
       updateRows: previewUpdateRows(list),
-      notes: ['更新后需重启 DSH 才能加载新版本。当前未获取上游更新说明。',
+      notes: ['更新后需重启 DSH 才能加载新版本。',
         ...(heldCount ? [`已跳过 ${heldCount} 个锁定插件，仍可从详情手动更新。`] : [])],
       confirmLabel: label,
       onConfirm: () => {
@@ -67,7 +67,8 @@ export function createPluginUpdateActions({
         }
         void (async () => {
           const result = await runOp({
-            kind, profile, targets: list.map((p) => p.name), versions: updateVersions(list), specs: updateSpecs(list)
+            kind, profile, targets: list.map((p) => p.name), versions: updateVersions(list), specs: updateSpecs(list),
+            updateFrom: Object.fromEntries(list.map(({ name, version, spec }) => [name, { version, spec }]))
           }, labelWithCount)
           if (!result || isEnvFailure(result)) return
           const rows = updateResultRows(list, result)
@@ -76,6 +77,7 @@ export function createPluginUpdateActions({
           requestConfirm({
             title: '更新结果',
             message: result.message,
+            operationFailure: result.ok ? undefined : result,
             updateRows: rows,
             notes: result.restartRequired ? ['检测到写入变更；重启 DSH 后才会加载磁盘上的版本。'] : [],
             confirmLabel: retry.length ? `重试未完成项（${retry.length}）` : '完成',

@@ -28,6 +28,7 @@ import type {
   PluginRecord,
   ProfileSummary,
   RegistryPackument,
+  ReleaseNoteResult,
   RuntimeInfo,
   SearchHit,
   SystemFontsResult,
@@ -54,6 +55,7 @@ const api: DshConsoleApi = {
   profiles: () => ipcRenderer.invoke(CH.profiles) as Promise<ProfileSummary[]>,
   plugins: (profile, opts) => ipcRenderer.invoke(CH.plugins, profile, opts) as Promise<PluginRecord[]>,
 
+  releaseNotes: (profile, rows) => ipcRenderer.invoke(CH.releaseNotes, profile, rows) as Promise<ReleaseNoteResult[]>,
   checkUpdates: (profile, names) =>
     ipcRenderer.invoke(CH.checkUpdates, profile, names) as Promise<Record<string, PluginRecord>>,
   registryLookup: (profile, name) =>
@@ -85,8 +87,8 @@ const api: DshConsoleApi = {
 
   versions: (input, opts) => ipcRenderer.invoke(CH.versions, input, opts) as Promise<VersionList>,
 
-  pluginIcon: (profile, name) =>
-    ipcRenderer.invoke(CH.pluginIcon, profile, name) as Promise<PluginIconResult>,
+  pluginIcon: (profile, name, localOnly) =>
+    ipcRenderer.invoke(CH.pluginIcon, profile, name, localOnly) as Promise<PluginIconResult>,
   proxyTest: (input) => ipcRenderer.invoke(CH.proxyTest, input) as Promise<ProxyTestResult>,
 
   /* ── 网络健康：代理探活与自动回退 ───────────────────── */

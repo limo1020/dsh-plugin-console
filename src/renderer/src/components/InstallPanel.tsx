@@ -9,12 +9,14 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { InstallPreview, ManifestPreview, SearchHit, VersionOption } from '../../../shared/types'
 import { matchesInstallPreview } from '../lib/install-preview'
+import { queueCandidate } from '../lib/local-install-queue'
 import { api, toMessage, useDebouncedValue } from '../api'
 import { useConsole, type InstallConfirmHint } from '../lib/store'
 import { hitDesc } from '../lib/desc'
 import { EmptyState } from './EmptyState'
 import { envRedetectFn, pickDirectoryFn, pickedIsValid, wrongPickMessage } from './EnvDiagnostics'
 import { MarketTab } from './MarketTab'
+import { InstallQueue } from './InstallQueue'
 import { RuntimeProvision } from './RuntimeProvision'
 import VersionPicker from './VersionPicker'
 
@@ -171,6 +173,7 @@ export function InstallPanel() {
             都救不了（探测再全也变不出 node.exe）。这一块能直接把随包载荷拷进 .dsh。
             源不可用时它自己只留一句原因，不占位、不留死按钮。 */}
         <RuntimeProvision className="install__provision" onDone={() => void actions.reloadAll({ silent: true })} />
+        <InstallQueue />
       </section>
     )
   }
@@ -204,6 +207,7 @@ export function InstallPanel() {
         {tab === 'manual' ? <ManualTab profile={profile} busy={busy} /> : null}
         {tab === 'manifest' ? <ImportTab profile={profile} busy={busy} /> : null}
         {tab === 'market' ? <MarketTab profile={profile} /> : null}
+        <InstallQueue />
       </div>
     </section>
   )
@@ -236,6 +240,14 @@ function AutoTab({ profile, busy }: { profile: string; busy: boolean }) {
   const loading = Boolean(input.trim() && !current)
   const parsedOk = preview?.parsed.ok ?? true
   const canInstall = !busy && matchesInstallPreview(preview, profile, input)
+  const enqueueable = canInstall && queueCandidate(preview, input, state.profiles.find(item => item.name === profile))
+  const onQueue = async () => {
+    if (!enqueueable || !preview) return
+    if (await actions.enqueueInstall(input, profile, preview)) {
+      setInput(current => current.trim() === preview.parsed.raw ? '' : current)
+    }
+  }
+
 
   const onInstall = async () => {
     const spec = input.trim()
@@ -303,6 +315,11 @@ function AutoTab({ profile, busy }: { profile: string; busy: boolean }) {
           >
             {busy ? <span className="spinner spinner--sm" /> : null}
             安装
+          </button>
+          <button type="button" className="btn btn--ghost" disabled={!enqueueable}
+            title="只支持版本已确认且尚未安装的 npm 包"
+            onClick={() => void onQueue()}>
+            加入队列
           </button>
         </div>
         <span className="field__hint">
@@ -666,6 +683,7 @@ function ImportTab({ profile, busy }: { profile: string; busy: boolean }) {
   const { actions } = useConsole()
   const [text, setText] = useState('')
   const [fileName, setFileName] = useState<string | null>(null)
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set())
   const [checked, setChecked] = useState<{
     profile: string
     text: string
@@ -684,6 +702,7 @@ function ImportTab({ profile, busy }: { profile: string; busy: boolean }) {
   const locked = busy || submitting || reading
 
   useEffect(() => {
+    setSelected(new Set())
     if (!debounced.trim() || reading) return
     let alive = true
     void (async () => {
@@ -702,6 +721,7 @@ function ImportTab({ profile, busy }: { profile: string; busy: boolean }) {
   const onPickFile = async (file: File | null) => {
     if (!file || locked) return
     setText('')
+    setSelected(new Set())
     setChecked(null)
     setFileName(file.name)
     if (file.size > MAX_MANIFEST_FILE_BYTES) {
@@ -721,18 +741,20 @@ function ImportTab({ profile, busy }: { profile: string; busy: boolean }) {
 
   const onClear = () => {
     setText('')
+    setSelected(new Set())
     setFileName(null)
     setChecked(null)
     setReadErr(null)
   }
 
-  const onInstall = async () => {
-    if (locked || !preview?.ok || !preview.missing.length) return
+  const onInstall = async (sync = false) => {
+    if (locked || !preview?.ok || !(sync ? selected.size : preview.missing.length)) return
     setSubmitting(true)
     try {
-      const result = await actions.installManifest(profile, text, preview)
-      if (result?.ok) onClear()
+      const result = await actions.installManifest(profile, text, preview, sync ? selected : undefined)
+      if (result?.ok && !sync) onClear()
       else if (result) {
+        setSelected(new Set())
         setChecked(null)
         setRevision((v) => v + 1)
       }
@@ -740,6 +762,23 @@ function ImportTab({ profile, busy }: { profile: string; busy: boolean }) {
       setSubmitting(false)
     }
   }
+
+  const toggleSelection = (name: string) => {
+    setSelected((previous) => {
+      const next = new Set(previous)
+      if (next.has(name)) next.delete(name)
+      else if (next.size < 500) next.add(name)
+      return next
+    })
+  }
+
+  const display = (plugin: ManifestPreview['differences'][number]['current']) =>
+    [
+      plugin.spec || '未标注来源',
+      plugin.version ?? '未标注版本',
+      plugin.inBundles === undefined ? null : plugin.inBundles ? '加载' : '不加载',
+      plugin.disabled === undefined ? null : plugin.disabled ? '停用' : '未停用'
+    ].filter(Boolean).join(' · ')
 
   const ok = preview?.ok === true ? preview : null
   const present = ok?.present ?? []
@@ -793,6 +832,7 @@ function ImportTab({ profile, busy }: { profile: string; busy: boolean }) {
           disabled={locked}
           onChange={(e) => {
             setText(e.target.value)
+            setSelected(new Set())
             setReadErr(null)
           }}
           spellCheck={false}
@@ -869,6 +909,61 @@ function ImportTab({ profile, busy }: { profile: string; busy: boolean }) {
             </ul>
           ) : null}
 
+          {ok.differences.length ? (
+            <details open>
+              <summary>同名插件有差异 · {ok.differences.length} 个</summary>
+              <p className="field__hint">
+                默认保留已装插件。仅对来源和版本都相同的插件，可勾选并移出加载列表；
+                不会重装、切换版本、加入加载列表或改停用记录。
+              </p>
+              <ul className="mfst__list">
+                {ok.differences.map((item) => (
+                  <li className="mfst__item" key={item.name}>
+                    <div>
+                      <strong>{item.name}</strong> · {item.fields.join('、')}
+                      <div className="field__hint">当前：{display(item.current)}</div>
+                      <div className="field__hint">清单：{display(item.desired)}</div>
+                      {item.removeFromLoadToken ? (
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={selected.has(item.name)}
+                            onChange={() => toggleSelection(item.name)}
+                            disabled={locked || (selected.size >= 500 && !selected.has(item.name))}
+                          /> 同步：从加载列表移出 {item.name}
+                        </label>
+                      ) : <span className="field__hint">仅供比较，不会覆盖</span>}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              {ok.differences.some((item) => item.removeFromLoadToken) ? (
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  disabled={locked || selected.size === 0}
+                  onClick={() => void onInstall(true)}
+                >
+                  同步所选加载项{selected.size ? `（${selected.size}）` : ''}
+                </button>
+              ) : null}
+            </details>
+          ) : null}
+
+          {ok.recovery.length ? (
+            <details>
+              <summary>相关的本地单插件回退点 · {ok.recovery.length} 个</summary>
+              <p className="field__hint">仅显示仍与当前状态匹配的版本回退点。请在对应插件详情中逐个回退，不会恢复整个 profile。</p>
+              <ul className="mfst__list">
+                {ok.recovery.map((item) => (
+                  <li className="mfst__item" key={item.name}>
+                    <span className="mono">{item.name}: {item.currentVersion} → {item.previousVersion}</span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
+
           {ok.warnings.map((w, i) => (
             <div className="banner banner--warn install__warn" key={i} role="status">
               <span aria-hidden="true">▲</span>
@@ -880,7 +975,7 @@ function ImportTab({ profile, busy }: { profile: string; busy: boolean }) {
             <EmptyState
               compact
               icon="✓"
-              title={ok.total ? '没有缺少的插件，现有插件未改动' : '清单中没有可安装的插件'}
+              title={ok.total ? '没有缺少的插件' : '清单中没有可安装的插件'}
             />
           ) : (
             <div className="install__row">

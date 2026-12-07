@@ -4,6 +4,8 @@ import type { ActivityEntry, ActivitySource } from '../../../shared/types'
 import { api, toMessage } from '../api'
 import { displayLogLevel, LOG_LEVEL_LABELS, type LogLevel } from '../lib/log-level'
 import { useConsole } from '../lib/store'
+import { HISTORY_STATUS, operationHistoryMatches, readOperationHistory, type OperationHistoryState } from '../lib/operation-history'
+import { OperationHistoryRow } from './OperationHistory'
 import '../styles/logdrawer.css'
 
 const SOURCES: Record<ActivitySource, string> = {
@@ -25,6 +27,8 @@ function mergeEntries(current: ActivityEntry[], incoming: ActivityEntry[]) {
 export function LogDrawer() {
   const { state, actions } = useConsole()
   const [entries, setEntries] = useState<ActivityEntry[]>([])
+  const [mode, setMode] = useState<'log' | 'history'>('log')
+  const [operationStatus, setOperationStatus] = useState<OperationHistoryState | ''>('')
   const [source, setSource] = useState<ActivitySource | ''>('')
   const [level, setLevel] = useState<LogLevel | ''>('')
   const [query, setQuery] = useState('')
@@ -59,10 +63,26 @@ export function LogDrawer() {
     return rows
   }, [entries, source, level, query, hiddenThrough])
 
+  const activeRunId = state.op?.opId
+  const operations = useMemo(() =>
+    mode === 'history' ? readOperationHistory(entries, activeRunId) : [],
+  [mode, entries, activeRunId])
+  const visibleOperations = useMemo(() => operations.filter((item) =>
+    item.at > hiddenThrough && (!operationStatus || item.status === operationStatus) && operationHistoryMatches(item, query)
+  ), [operations, hiddenThrough, operationStatus, query])
+
+  const viewLogs = (id: string) => {
+    setMode('log')
+    setSource('operations')
+    setLevel('')
+    setQuery(id)
+    setFollow(false)
+  }
+
   useLayoutEffect(() => {
     const box = scrollBox.current
-    if (follow && box) box.scrollTop = box.scrollHeight
-  }, [follow, visible])
+    if (mode === 'log' && follow && box) box.scrollTop = box.scrollHeight
+  }, [follow, visible, mode])
 
   const copy = async () => {
     const text = visible.map(({ entry, displayLevel }) => [
@@ -78,17 +98,19 @@ export function LogDrawer() {
     }
   }
 
+  const visibleCount = mode === 'log' ? `${visible.length} 条记录` : `${visibleOperations.length} 次操作`
+
   return (
     <section className="activity-page" aria-label="运行日志">
       <header className="page-heading">
-        <div><h1>运行日志</h1><p>{ready ? `${visible.length} 条记录` : '正在读取日志…'}</p></div>
+        <div><h1>运行日志</h1><p>{ready ? visibleCount : '正在读取日志…'}</p></div>
         <div className="activity-tools">
           {state.op?.opId ? <button type="button" className="btn btn--sm btn--danger"
             onClick={() => void actions.cancelOp()}>取消操作</button> : null}
           {!state.op && state.lastResult?.restartRequired ? <button type="button" className="btn btn--sm btn--primary"
             onClick={() => void actions.restartDsh()}>重启 DSH</button> : null}
-          <button type="button" className="btn btn--sm" title="复制当前筛选结果"
-            onClick={() => void copy()} disabled={!visible.length}><Copy size={14} /> 复制日志</button>
+          {mode === 'log' ? <button type="button" className="btn btn--sm" title="复制当前筛选结果（可能包含本地信息）"
+            onClick={() => void copy()} disabled={!visible.length}><Copy size={14} aria-hidden="true" /> 复制原始日志</button> : null}
           <button type="button" className="btn btn--sm" onClick={() => void api().activityOpenFolder()
             .catch((err) => actions.toast('error', '无法打开日志目录', toMessage(err)))}>
             <FolderOpen size={15} /> 日志目录
@@ -96,25 +118,40 @@ export function LogDrawer() {
         </div>
       </header>
       <div className="activity-tools activity-filters">
+        <div className="activity-view-switch" role="group" aria-label="运行日志视图">
+          <button type="button" className="btn btn--sm" aria-pressed={mode === 'log'} onClick={() => setMode('log')}>实时日志</button>
+          <button type="button" className="btn btn--sm" aria-pressed={mode === 'history'} onClick={() => setMode('history')}>操作历史</button>
+        </div>
         <label className="activity-search">
           <Search size={15} aria-hidden="true" />
           <input type="search" value={query} onChange={(event) => setQuery(event.target.value)}
-            aria-label="搜索日志" placeholder="搜索日志" />
+            aria-label={mode === 'log' ? '搜索日志' : '搜索操作历史'}
+            placeholder={mode === 'log' ? '搜索日志' : '搜索插件、配置或报错'} />
         </label>
-        <select className="input" aria-label="日志来源" value={source}
-          onChange={(event) => setSource(event.target.value as ActivitySource | '')}>
-          <option value="">所有来源</option>
-          {Object.entries(SOURCES).map(([key, value]) => <option value={key} key={key}>{value}</option>)}
-        </select>
-        <select className="input" aria-label="日志级别" value={level}
-          onChange={(event) => setLevel(event.target.value as LogLevel | '')}>
-          <option value="">所有级别</option>
-          {levelOrder.map((key) => <option value={key} key={key}>{LOG_LEVEL_LABELS[key]}</option>)}
-        </select>
+        {mode === 'log' ? <>
+          <select className="input" aria-label="日志来源" value={source}
+            onChange={(event) => setSource(event.target.value as ActivitySource | '')}>
+            <option value="">所有来源</option>
+            {Object.entries(SOURCES).map(([key, value]) => <option value={key} key={key}>{value}</option>)}
+          </select>
+          <select className="input" aria-label="日志级别" value={level}
+            onChange={(event) => setLevel(event.target.value as LogLevel | '')}>
+            <option value="">所有级别</option>
+            {levelOrder.map((key) => <option value={key} key={key}>{LOG_LEVEL_LABELS[key]}</option>)}
+          </select>
+        </> : <select className="input" aria-label="操作结果" value={operationStatus}
+          onChange={(event) => setOperationStatus(event.target.value as OperationHistoryState | '')}>
+          <option value="">所有结果</option>
+          {Object.entries(HISTORY_STATUS).map(([key, value]) => <option value={key} key={key}>{value}</option>)}
+        </select>}
       </div>
-      <div className="activity-table" ref={scrollBox} tabIndex={0} aria-label="事件列表" onScroll={() => {
+      {mode === 'history' ? <div className="activity-table" tabIndex={0} aria-label="操作历史列表">
+        <div className="activity-head activity-grid history-grid"><span>时间</span><span>配置</span><span>结果</span><span>操作</span></div>
+        {visibleOperations.map((item) => <OperationHistoryRow key={item.id} item={item} viewLogs={viewLogs} notify={actions.toast} />)}
+        {ready && !visibleOperations.length ? <p className="activity-empty">{error || '没有匹配的操作'}</p> : null}
+      </div> : <div className="activity-table" ref={scrollBox} tabIndex={0} aria-label="事件列表" onScroll={() => {
         const box = scrollBox.current
-        if (box && box.scrollHeight - box.scrollTop - box.clientHeight > 24) setFollow(false)
+        if (mode === 'log' && box && box.scrollHeight - box.scrollTop - box.clientHeight > 24) setFollow(false)
       }}>
         <div className="activity-head activity-grid"><span>时间</span><span>来源</span><span>级别</span><span>事件</span></div>
         {visible.map(({ entry, displayLevel }) => {
@@ -139,11 +176,11 @@ export function LogDrawer() {
           )
         })}
         {ready && !visible.length ? <p className="activity-empty">{error || '没有匹配的日志'}</p> : null}
-      </div>
+      </div>}
       <footer className="activity-foot">
-        <button type="button" className="btn btn--sm btn--ghost" onClick={() => setFollow(true)} disabled={follow}>
+        {mode === 'log' ? <button type="button" className="btn btn--sm btn--ghost" onClick={() => setFollow(true)} disabled={follow}>
           <ArrowDownToLine size={14} aria-hidden="true" /> {follow ? '正在跟随' : '跟随最新'}
-        </button>
+        </button> : <span className="activity-history-note">仅显示仍保留在本机日志中的操作</span>}
         {hiddenThrough ? <button type="button" className="link-btn" onClick={() => setHiddenThrough(0)}>显示历史</button> :
           <button type="button" className="link-btn" disabled={!entries.length} onClick={() => setHiddenThrough(Date.now())}
             title="隐藏当前视图中的已有日志">清空视图</button>}

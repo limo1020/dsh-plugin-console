@@ -41,7 +41,8 @@ export function SidebarShell() {
               className="sb__item"
               aria-current={active === key ? 'page' : undefined}
               aria-label={label}
-              title={label}
+              title={key === 'logs' ? '运行日志 · Ctrl Shift L' : label}
+              aria-keyshortcuts={key === 'logs' ? 'Control+Shift+L Meta+Shift+L' : undefined}
               onClick={go}
             >
               <Icon size={17} strokeWidth={1.65} aria-hidden="true" />

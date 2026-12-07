@@ -14,6 +14,8 @@ import { StatusBar } from './components/StatusBar'
 import { TitleBar } from './components/TitleBar'
 import { Toasts } from './components/Toasts'
 import { fontStack } from './lib/fonts'
+import { markStartup } from './lib/startup-timings'
+import { workbenchShortcut } from './lib/workbench-shortcuts'
 
 const FontPanel = lazy(() => import('./components/FontPanel'))
 const ProfileCompare = lazy(() => import('./components/ProfileCompare'))
@@ -27,6 +29,8 @@ export function App() {
 function Shell() {
   const { state, actions, settings } = useConsole()
   const searchRef = useRef<HTMLInputElement>(null)
+  const profileRef = useRef<HTMLSelectElement>(null)
+  const keepSearchFocus = useRef(false)
   const initialTheme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'
   const mode = state.settings ? settings.appearanceMode : initialTheme
 
@@ -48,29 +52,53 @@ function Shell() {
     style.setProperty('--console-mono-font', settings.monoFontFamily ? fontStack(settings.monoFontFamily, 'var(--font-mono-default)') : '')
   }, [settings.uiFontFamily, settings.monoFontFamily])
 
+  useLayoutEffect(() => {
+    if (state.view !== 'plugins' || !keepSearchFocus.current) return
+    keepSearchFocus.current = false
+    const field = searchRef.current
+    if (!field) return
+    field.focus()
+  }, [state.view])
+
+  useLayoutEffect(() => { markStartup('shell') }, [])
+  useLayoutEffect(() => {
+    if (state.ready && !state.fatal && !state.pluginsLoading && !state.pluginsError && state.activeProfile) {
+      markStartup('plugins')
+    }
+  }, [state.ready, state.fatal, state.pluginsLoading, state.pluginsError, state.activeProfile])
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return
-      const mod = event.ctrlKey || event.metaKey
-      const key = event.key.toLowerCase()
-      if (mod && !event.shiftKey && !event.altKey && key === 'k' && !state.confirm && !state.settingsOpen) {
-        event.preventDefault()
-        searchRef.current?.focus()
-        searchRef.current?.select()
-      } else if (mod && event.shiftKey && key === 'r') {
-        event.preventDefault()
-        void actions.loadPlugins()
-      } else if (event.key === 'Escape') {
+      if (event.defaultPrevented || event.isComposing) return
+      if (event.key === 'Escape') {
         if (state.confirm) actions.cancelConfirm()
         else if (state.settingsOpen) actions.closeSettings()
         else if (state.view !== 'plugins') actions.setView('plugins')
         else if (state.selectedId) actions.select(null)
         else if (state.search) actions.setSearch('')
+        return
+      }
+      const shortcut = workbenchShortcut(event)
+      if (!shortcut || state.confirm || state.settingsOpen) return
+      event.preventDefault()
+      if (shortcut === 'search') {
+        searchRef.current?.focus()
+        searchRef.current?.select()
+      } else if (shortcut === 'profile') {
+        const select = profileRef.current
+        if (!select || select.disabled) return
+        select.focus()
+        try { select.showPicker?.() } catch { /* Native keyboard selection still works. */ }
+      } else if (shortcut === 'logs') {
+        actions.setView('logs')
+      } else if (state.activeProfile && !state.op && !state.pluginsLoading) {
+        void actions.loadPlugins()
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [actions, state.confirm, state.settingsOpen, state.view, state.selectedId, state.search])
+  }, [actions, state.confirm, state.settingsOpen, state.view, state.selectedId, state.search,
+    state.activeProfile, state.op, state.pluginsLoading])
 
   const envBroken = Boolean(state.fatal || (state.ready && missingEnvParts(state.runtime).length))
   const warnings = state.warningsDismissed ? [] : state.runtime?.warnings.filter((warning) =>
@@ -81,7 +109,12 @@ function Shell() {
 
   return (
     <div className="app">
-      <TitleBar searchRef={searchRef} />
+      <TitleBar searchRef={searchRef} profileRef={profileRef}
+        onSearchFromOtherView={() => {
+          keepSearchFocus.current = true
+          actions.setFilter('all')
+          actions.setView('plugins')
+        }} />
       <div className="app__body">
         <SidebarShell />
         <main className="app__main">
@@ -97,7 +130,7 @@ function Shell() {
           ) : null}
           <div className={`app__view app__view--${state.view}`}>
             <Suspense fallback={<span className="muted" role="status">正在打开页面…</span>}>
-            {state.view === 'compare' ? <ProfileCompare /> : tabs ? <PluginList /> : state.view === 'logs' ? <LogDrawer /> : state.view === 'install' ? (
+            {state.view === 'compare' ? <ProfileCompare /> : tabs ? <PluginList searchRef={searchRef} profileRef={profileRef} /> : state.view === 'logs' ? <LogDrawer /> : state.view === 'install' ? (
               <>
                 <PageHeading title="安装插件" />
                 <InstallPanel />

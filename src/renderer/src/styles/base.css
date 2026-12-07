@@ -163,7 +163,7 @@ button:disabled,
 
 .btn:active:not(:disabled) {
   background: var(--bg-active);
-  transform: translateY(1px);
+  transform: translateY(var(--travel-press));
 }
 
 .btn:disabled {

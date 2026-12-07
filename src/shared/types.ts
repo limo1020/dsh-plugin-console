@@ -96,6 +96,24 @@ export interface ProfileSummary {
 /** 更新类型 */
 export type UpdateKind = 'npm' | 'git' | 'relink' | 'none'
 
+export interface ReleaseNoteRequest {
+  name: string
+  before: string
+  target: string
+}
+
+export interface ReleaseNote {
+  tag: string
+  title: string
+  text: string
+}
+
+export interface ReleaseNoteResult {
+  name: string
+  repository: string | null
+  releases: ReleaseNote[]
+}
+
 export interface PluginRecord {
   /** 稳定 id：`${profile}::${name}` */
   id: string
@@ -111,7 +129,7 @@ export interface PluginRecord {
   /** node_modules 里是否真的存在 */
   installed: boolean
   /** Restorable version from a verified update in this profile. */
-  rollback?: { id: string; version: string }
+  rollback?: { id: string; version: string; batchId?: string; savedAt?: number }
   /** Excluded from bulk updates in this console; version checks and explicit updates still work. */
   updateHeld?: boolean
   /** 实际安装版本（node_modules/<name>/package.json 的 version）；link 类型为 null */
@@ -160,6 +178,13 @@ export interface PluginRecord {
   builtin: boolean
   /** 当前配置可移除的条目 */
   removable: boolean
+
+  /** Installed manifest identity; differs from the profile key for npm aliases. */
+  installedPackageName?: string
+  /** Required direct and peer dependency names from the local installed manifest. */
+  declaredDependencies?: string[]
+  /** Manifest declarations only; compatibility is evaluated by DSH. */
+  declaredCompatibility?: { engine?: string; peers: { name: string; requirement: string }[] }
 
   /** 该包自己的 dependencies 数量 */
   depsCount: number
@@ -253,6 +278,12 @@ export interface ParsedSpec {
   error: string | null
 }
 
+/** 队列只接受已预检的新 npm 依赖，并绑定 profile 的原始及实际目录。 */
+export interface InstallQueueTarget {
+  dir: string
+  realDir: string
+}
+
 /** 解析 + 预检结果（会去网络上确认包/仓库存在） */
 export interface InstallPreview {
   parsed: ParsedSpec
@@ -270,6 +301,7 @@ export interface InstallPreview {
   warnings: string[]
   /** 目标 profile 名 */
   profile: string
+  queueTarget?: InstallQueueTarget
   error: string | null
 }
 
@@ -320,10 +352,15 @@ export interface OpRequest {
    * 为什么要渲染层传：这条 spec 是「检查更新」那一刻问远端问出来的，只活在渲染层的
    * 更新结论快照里；主进程重读磁盘时 PluginRecord.remoteSpec 是 null（那要联网才知道）。
    * 不传也不致命 —— 主进程会自己再问一次远端，只是多花几秒、且结果可能比界面上新一档。
+   * install-manifest 中存在此映射时，只同步映射内选定插件的加载状态；值为预览校验令牌。
    */
   specs?: Record<string, string>
+  /** Installed state shown in the update confirmation, checked again under the profile lock. */
+  updateFrom?: Record<string, { version: string | null; spec: string }>
   /** install 时的 spec（原始输入或已归一化 spec） */
   spec?: string
+  /** 本地队列的附加约束，主进程加锁后重新核对。 */
+  queueTarget?: InstallQueueTarget
   /** 修复失效链接时，所选目录需包含同名包。 */
   expectedName?: string
   /** An opaque checkpoint ID, revalidated in the main process before writing. */
@@ -627,6 +664,14 @@ export interface ManifestExportResult {
   error: string | null
 }
 
+export interface ManifestDifference {
+  name: string
+  fields: string[]
+  current: Pick<ManifestEntry, 'spec' | 'version' | 'inBundles' | 'disabled'>
+  desired: Pick<ManifestEntry, 'spec' | 'version' | 'inBundles' | 'disabled'>
+  removeFromLoadToken: string | null
+}
+
 export interface ManifestPreview {
   ok: boolean
   profile: string
@@ -637,6 +682,9 @@ export interface ManifestPreview {
   missing: ManifestEntry[]
   /** 逐条安装时要交给 pnpm 的 spec（按清单顺序） */
   specs: string[]
+  differences: ManifestDifference[]
+  /** 清单涉及的、当前状态仍符合要求的本地单插件回退点。 */
+  recovery: Array<{ name: string; currentVersion: string; previousVersion: string }>
   warnings: string[]
   error: string | null
 }
@@ -929,9 +977,8 @@ export interface ProvisionResult {
  * DSH 本体字体
  *
  * 这些是 `src/main/engine/fonts.ts` 里那几个接口的**字段镜像**，必须与那边保持一致
- * （那边是权威实现）。要重写一遍的原因很实在：渲染进程的 tsconfig.web.json 只 include
- * src/renderer、src/shared、src/preload/*.d.ts —— src/main 一个字符都不在里面，
- * 面板组件拿不到那边的类型。
+ * （那边是权威实现）。渲染进程的 tsconfig.web.json 只包含 src/renderer 和 src/shared，
+ * 面板组件通过共享类型读取这些字段。
  *
  * 为什么改的是 profile 的 cordis.patch.yml 而不是注入 CSS：
  * DSH 本体（dsh-client-ui-theme）自己就有 textFontFamily / codeFontFamily /
