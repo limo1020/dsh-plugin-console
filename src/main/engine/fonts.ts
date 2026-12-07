@@ -38,7 +38,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
 
 import * as env from './env'
 
@@ -1019,6 +1019,7 @@ const RE_FONT_FILE = /\.(?:ttf|ttc|otf|otc|fon|fnt|woff2?)$/i
 const RE_KIND_SUFFIX = /\s*\((?:TrueType|OpenType|Type 1|Type1|All res|Vectors?|PostScript[^)]*)\)\s*$/i
 
 function cleanFontName(raw: string): string {
+  if (/[\u0000-\u001f\u007f\ufffd]/.test(raw)) return ''
   let name = raw.trim()
   for (let i = 0; i < 3; i += 1) {
     const next = name.replace(RE_KIND_SUFFIX, '')
@@ -1103,10 +1104,15 @@ function decodeWith(label: string, buf: Buffer): string | null {
  * 做法：先按系统 OEM 代码页解，再用「U+FFFD 的个数」投票选最像样的候选。
  */
 function decodeConsoleText(buf: Buffer, exe: string): string {
+  if (buf[0] === 0xff && buf[1] === 0xfe) return buf.subarray(2).toString('utf16le')
+  try {
+    // Some GUI launches emit valid UTF-8 even when the OEM page is not UTF-8.
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf)
+  } catch { /* legacy console byte stream */ }
   const labels: string[] = []
   const oem = oemCodePageLabel(exe)
   if (oem) labels.push(oem)
-  labels.push('utf8', 'gbk', 'big5', 'shift_jis', 'euc-kr')
+  labels.push('gbk', 'big5', 'shift_jis', 'euc-kr')
 
   let best: string | null = null
   let bestBad = Number.POSITIVE_INFINITY
@@ -1245,51 +1251,82 @@ function readFontFamilyNames(file: string): string[] {
   }
 }
 
-/**
- * 读注册表里的字体表：值名（安装全名）+ 值数据（字体文件路径，HKLM 常常只是文件名）。
- *
- * 用 reg.exe（不是 PowerShell：后者起进程要几百毫秒还依赖执行策略）。它是同步调用，
- * 结果在进程内缓存 10 分钟 —— 字体列表是「装一次系统才变一次」的东西。读不到返回空
- * 数组，交给上层退化。
- */
-function readRegistryFontEntries(): Array<{ display: string; file: string | null }> {
-  if (process.platform !== 'win32') return []
-  const exe = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'reg.exe')
-  const winFonts = join(process.env.SystemRoot ?? 'C:\\Windows', 'Fonts')
+type RegistryFontRow = { display: string; data: string }
+
+/** 直接走 Windows 的 Unicode 注册表 API。Base64 只用于让 stdout 与控制台代码页无关。 */
+function readUnicodeRegistryFonts(systemRoot: string): RegistryFontRow[] {
+  const powershell = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  const command = String.raw`
+$path = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts'
+$rows = @(
+  foreach ($root in @([Microsoft.Win32.Registry]::LocalMachine, [Microsoft.Win32.Registry]::CurrentUser)) {
+    $key = $root.OpenSubKey($path)
+    if ($null -eq $key) { continue }
+    try {
+      foreach ($name in $key.GetValueNames()) {
+        $data = $key.GetValue($name)
+        if ($data -is [string]) { [pscustomobject]@{ display = $name; data = $data } }
+      }
+    } finally { $key.Dispose() }
+  }
+)
+$json = ConvertTo-Json -InputObject $rows -Compress
+[Console]::Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json)))
+`
+  try {
+    const output = execFileSync(powershell, [
+      '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(command, 'utf16le').toString('base64'),
+    ], { encoding: 'ascii', windowsHide: true, timeout: 5000, maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
+    const rows: unknown = JSON.parse(Buffer.from(output.trim(), 'base64').toString('utf8'))
+    return Array.isArray(rows)
+      ? rows.filter((row): row is RegistryFontRow => typeof row?.display === 'string' && typeof row?.data === 'string')
+      : []
+  } catch {
+    return []
+  }
+}
+
+function readLegacyRegistryFonts(systemRoot: string): RegistryFontRow[] {
+  const exe = join(systemRoot, 'System32', 'reg.exe')
   const keys = [
-    'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts',
-    'HKCU\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts',
+    String.raw`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts`,
+    String.raw`HKCU\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts`,
   ]
-  const out: Array<{ display: string; file: string | null }> = []
+  const out: RegistryFontRow[] = []
   for (const key of keys) {
     let text = ''
     try {
       const buf = execFileSync(exe, ['query', key], {
-        encoding: 'buffer',
-        windowsHide: true,
-        timeout: 5000,
-        maxBuffer: 8 * 1024 * 1024,
-        stdio: ['ignore', 'pipe', 'ignore'],
+        encoding: 'buffer', windowsHide: true, timeout: 5000, maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
       })
       text = decodeConsoleText(buf, exe)
     } catch {
       continue
     }
     for (const line of text.split(/\r?\n/)) {
-      // 值行形如「    Arial (TrueType)    REG_SZ    arial.ttf」
       const m = /^\s{2,}(.+?)\s{2,}REG_[A-Z_]+\s*(.*)$/.exec(line)
-      if (!m) continue
-      const display = m[1] as string
-      const data = (m[2] ?? '').trim()
-      let file: string | null = null
-      if (data && !/^REG_/.test(data)) {
-        const candidate = isAbsolute(data) ? data : join(winFonts, data)
-        if (existsSync(candidate)) file = candidate
-      }
-      if (cleanFontName(display)) out.push({ display, file })
+      if (m) out.push({ display: m[1]!, data: m[2] ?? '' })
     }
   }
   return out
+}
+
+function readRegistryFontEntries(): Array<{ display: string; file: string | null }> {
+  if (process.platform !== 'win32') return []
+  const systemRoot = process.env.SystemRoot ?? 'C:\\Windows'
+  const winFonts = join(systemRoot, 'Fonts')
+  const userFonts = process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Microsoft', 'Windows', 'Fonts') : null
+  const unicode = readUnicodeRegistryFonts(systemRoot)
+  const rows = unicode.length ? unicode : readLegacyRegistryFonts(systemRoot)
+  return rows.flatMap(({ display, data }) => {
+    if (!cleanFontName(display)) return []
+    const path = data.trim()
+    const candidates = !path ? []
+      : isAbsolute(path) ? [path]
+        : [...(userFonts ? [join(userFonts, basename(path))] : []), join(winFonts, basename(path))]
+    const file = candidates.find((candidate) => RE_FONT_FILE.test(candidate) && existsSync(candidate)) ?? null
+    return [{ display, file }]
+  })
 }
 
 /** 退化方案：扫 %WINDIR%\Fonts 的文件名（拿不到家族名，只能给出文件名） */
@@ -1313,8 +1350,14 @@ export function listSystemFonts(force = false): SystemFontsResult {
   const fromReg = readRegistryFontEntries()
   const raw: string[] = []
   let fromFile = 0
+  const familyByFile = new Map<string, string[]>()
   for (const entry of fromReg) {
-    const names = entry.file ? readFontFamilyNames(entry.file) : []
+    const key = entry.file?.toLowerCase()
+    let names = key ? familyByFile.get(key) : undefined
+    if (names === undefined) {
+      names = entry.file ? readFontFamilyNames(entry.file).filter(cleanFontName) : []
+      if (key) familyByFile.set(key, names)
+    }
     if (names.length > 0) {
       fromFile += 1
       for (const name of names) raw.push(name)
@@ -1347,8 +1390,4 @@ export function listSystemFonts(force = false): SystemFontsResult {
 
   fontCache = { fonts, source, count: fonts.length, scannedAt: Date.now(), note }
   return fontCache
-}
-/** 让下一次 listSystemFonts 重新扫描（面板上的「重新扫描」用） */
-export function clearSystemFontsCache(): void {
-  fontCache = null
 }

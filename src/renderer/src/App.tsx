@@ -1,12 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { CircleAlert, Layers3, X } from 'lucide-react'
 import { ConsoleProvider, useConsole } from './lib/store'
 import { api, toMessage } from './api'
 import { ConfirmDialog } from './components/ConfirmDialog'
 import { EnvDiagnostics, missingEnvParts, wrongPickMessage } from './components/EnvDiagnostics'
-import { InstallPanel } from './components/InstallPanel'
-import FontPanel from './components/FontPanel'
-import { LogDrawer } from './components/LogDrawer'
 import { OperationBar } from './components/OperationBar'
 import { PluginDetail } from './components/PluginDetail'
 import { PluginList } from './components/PluginList'
@@ -16,8 +13,12 @@ import { SidebarShell } from './components/SidebarShell'
 import { StatusBar } from './components/StatusBar'
 import { TitleBar } from './components/TitleBar'
 import { Toasts } from './components/Toasts'
-import { preloadMarket } from './lib/marketCatalog'
 import { fontStack } from './lib/fonts'
+
+const FontPanel = lazy(() => import('./components/FontPanel'))
+const ProfileCompare = lazy(() => import('./components/ProfileCompare'))
+const InstallPanel = lazy(() => import('./components/InstallPanel').then(({ InstallPanel }) => ({ default: InstallPanel })))
+const LogDrawer = lazy(() => import('./components/LogDrawer').then(({ LogDrawer }) => ({ default: LogDrawer })))
 
 export function App() {
   return <ConsoleProvider><Shell /></ConsoleProvider>
@@ -28,10 +29,6 @@ function Shell() {
   const searchRef = useRef<HTMLInputElement>(null)
   const initialTheme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'
   const mode = state.settings ? settings.appearanceMode : initialTheme
-
-  useEffect(() => {
-    if (state.ready && window.dsh) void preloadMarket().catch(() => {})
-  }, [state.ready])
 
   useLayoutEffect(() => {
     const root = document.documentElement
@@ -99,12 +96,14 @@ function Shell() {
             </div>
           ) : null}
           <div className={`app__view app__view--${state.view}`}>
-            {tabs ? <PluginList /> : state.view === 'logs' ? <LogDrawer /> : state.view === 'install' ? (
+            <Suspense fallback={<span className="muted" role="status">正在打开页面…</span>}>
+            {state.view === 'compare' ? <ProfileCompare /> : tabs ? <PluginList /> : state.view === 'logs' ? <LogDrawer /> : state.view === 'install' ? (
               <>
                 <PageHeading title="安装插件" />
                 <InstallPanel />
               </>
             ) : <FontPanel profile={state.activeProfile} />}
+            </Suspense>
           </div>
         </main>
         {tabs ? <div className={`inspector${selected ? ' inspector--selected' : ''}`}>

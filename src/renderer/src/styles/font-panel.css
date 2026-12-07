@@ -49,9 +49,10 @@
   background: var(--bg-1);
 }
 .fp__sample-label { color: var(--fg-2); font-size: var(--fs-caption); }
-.fp__sample-text { font-size: 20px; line-height: 1.25; font-weight: 600; overflow-wrap: anywhere; }
+.fp__sample-text { font-size: 20px; line-height: 1.4; font-weight: 400; overflow-wrap: anywhere; }
 .fp__sample-text span { font-size: 13px; line-height: 1.35; font-weight: 400; }
-.fp__sample pre { margin: 0; font-size: 12px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fp__sample pre { margin: 0; font-size: 15px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fp__sample-family { color: var(--fg-2); font-size: var(--fs-caption); }
 .fp__actions { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
 .fp__patch, .fp__note { color: var(--fg-2); font-size: var(--fs-caption); overflow-wrap: anywhere; }
 .fp__patch summary { cursor: pointer; width: fit-content; }
@@ -85,6 +86,7 @@
   z-index: var(--z-sticky);
   inset: calc(100% + 4px) 0 auto;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-2);
   padding: var(--sp-2);
   border: 1px solid var(--border);
@@ -96,15 +98,21 @@
 .fpick__quick { display: flex; gap: var(--sp-2); }
 .fpick__quick > .btn { min-width: 0; display: block; }
 .fpick__list {
-  display: grid;
-  max-height: min(250px, 32vh);
+  display: block;
+  min-width: 0;
+  max-height: min(260px, 34vh);
   overflow: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--border-soft);
   border-radius: var(--r-sm);
 }
 .fpick__item {
+  display: block;
+  width: 100%;
   min-width: 0;
-  padding: 5px 8px;
+  min-height: 34px;
+  padding: 7px 10px;
+  line-height: 1.4;
   border: 0;
   background: transparent;
   color: var(--fg-0);

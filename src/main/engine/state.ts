@@ -7,10 +7,10 @@
  * 插件台的「停用」语义是「从 dsh.profile.bundles 里移出」——移出前它排在第几位
  * 得自己记下来，才能原样恢复。所以用一份自己的小账本存 disabled 的下标。
  *
- * 读写全程 try/catch：失败返回空账本，绝不抛到 IPC 层。
+ * 读取失败返回空账本；写入失败由操作层回报，避免显示已保存。
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 export interface ConsoleProfileState {
@@ -66,29 +66,20 @@ export function readConsoleState(profileDir: string): ConsoleProfileState {
   }
 }
 
-/** 写侧写账本；失败静默兜底（调用方拿到的是「尝试写过了」的口径） */
+/** 原子替换账本；失败不覆盖旧账本，由调用方反馈。 */
 export function writeConsoleState(profileDir: string, s: ConsoleProfileState): void {
+  const path = getStatePath(profileDir)
+  const tmp = `${path}.${process.pid}.tmp`
+  const payload: ConsoleProfileState = {
+    disabled: normalizeDisabled(s.disabled),
+    updatedAt: Number.isFinite(s.updatedAt) ? s.updatedAt : Date.now()
+  }
+  mkdirSync(dirname(path), { recursive: true })
   try {
-    const p = getStatePath(profileDir)
-    if (!p) return
-    const payload: ConsoleProfileState = {
-      disabled: normalizeDisabled(s?.disabled),
-      updatedAt: typeof s?.updatedAt === 'number' && Number.isFinite(s.updatedAt) ? s.updatedAt : Date.now()
-    }
-    try {
-      mkdirSync(dirname(p), { recursive: true })
-    } catch {
-      /* 目录建不出来，下面写盘也会失败 */
-    }
-    const body = JSON.stringify(payload, null, 2)
-    const tmp = `${p}.tmp`
-    try {
-      writeFileSync(tmp, body, 'utf8')
-      renameSync(tmp, p)
-    } catch {
-      writeFileSync(p, body, 'utf8')
-    }
-  } catch {
-    /* 静默兜底 */
+    writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8')
+    renameSync(tmp, path)
+  } catch (error) {
+    try { rmSync(tmp, { force: true }) } catch { /* preserve original error */ }
+    throw error
   }
 }

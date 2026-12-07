@@ -144,51 +144,6 @@ export function useQuery<T>(
   return { data, loading, error, reload, setData: setDataSafe }
 }
 
-/* ------------------------------------------------------------------ *
- * useAsyncAction —— 命令式异步动作（点击触发）
- * ------------------------------------------------------------------ */
-
-export interface AsyncAction<A extends unknown[], R> {
-  run: (...args: A) => Promise<R | null>
-  pending: boolean
-  error: string | null
-  reset: () => void
-}
-
-export function useAsyncAction<A extends unknown[], R>(
-  fn: (...args: A) => Promise<R>
-): AsyncAction<A, R> {
-  const fnRef = useRef(fn)
-  fnRef.current = fn
-  const mounted = useRef(true)
-  const [pending, setPending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
-  }, [])
-
-  const run = useCallback(async (...args: A): Promise<R | null> => {
-    setPending(true)
-    setError(null)
-    try {
-      const result = await fnRef.current(...args)
-      return result
-    } catch (err) {
-      if (mounted.current) setError(toMessage(err))
-      return null
-    } finally {
-      if (mounted.current) setPending(false)
-    }
-  }, [])
-
-  const reset = useCallback(() => setError(null), [])
-
-  return { run, pending, error, reset }
-}
 
 /* ------------------------------------------------------------------ *
  * useDebouncedValue —— 输入防抖（InstallPanel 的 400ms）

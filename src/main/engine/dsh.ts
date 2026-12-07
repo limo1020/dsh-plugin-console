@@ -92,12 +92,3 @@ export async function restartDsh(): Promise<RestartResult> {
   }
   return { ok: true, message: '已重启 DSH' }
 }
-
-/** 只查不改：桌面端 exe 在哪（UI 的「打开安装目录」用得上） */
-export function locateExe(): string | null {
-  try {
-    return exePath()
-  } catch {
-    return null
-  }
-}

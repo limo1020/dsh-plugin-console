@@ -1,6 +1,6 @@
 import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { RefreshCw, Search, X } from 'lucide-react'
-import type { MarketEntry, MarketList, VersionOption } from '../../../shared/types'
+import type { MarketEntry, VersionOption } from '../../../shared/types'
 import { toMessage } from '../api'
 import { bundledPreview, cachedMarket, marketMatches, marketNeedsRefresh, preloadMarket, refreshMarket, sortMarket, type MarketSort } from '../lib/marketCatalog'
 import { useConsole } from '../lib/store'

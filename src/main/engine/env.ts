@@ -771,11 +771,6 @@ export function getInstallRoot(): string | null {
   return root
 }
 
-/** 这次 installRoot 是从哪条路由来的（没命中返回 null） */
-function getInstallRootFrom(): string | null {
-  getInstallRoot()
-  return installRootCache?.from ?? null
-}
 
 /* ------------------------------------------------------------------ *
  * node / pnpm
@@ -1155,10 +1150,6 @@ function appRoot(): string {
   }
 }
 
-/** 自带运行时是否可用（界面用它决定要不要显示「补全」按钮） */
-export function getBundledRuntime(): BundledRuntime | null {
-  return resolveBundledRuntime()
-}
 
 /**
  * 真正用来跑 pnpm 的那一对 (node, pnpm)。

@@ -37,6 +37,10 @@ import type {
 
 /** 清单文件的身份标记 */
 const MANIFEST_KIND = 'dsh-plugin-console/manifest'
+const MANIFEST_VERSION = 1
+const MAX_MANIFEST_BYTES = 1024 * 1024
+const MAX_MANIFEST_ENTRIES = 1000
+const MAX_DIFFERENCE_PREVIEW = 6
 
 /** `link:` / `file:` 这类本地路径来源 —— 换机器基本装不上，要提前警告 */
 const LOCAL_SOURCE_KINDS = new Set(['link', 'file', 'workspace'])
@@ -49,10 +53,6 @@ const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i
 
 function textOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
-}
-
-function asString(v: unknown): string {
-  return typeof v === 'string' ? v : ''
 }
 
 /** 有意义的非空字符串 */
@@ -168,17 +168,21 @@ export async function build(profile: string): Promise<ManifestBuildResult> {
 
     const file: ManifestFile = {
       kind: MANIFEST_KIND,
-      version: 1,
+      version: MANIFEST_VERSION,
       exportedAt: new Date().toISOString(),
       dshVersion,
       profile: String(profile ?? ''),
       plugins
     }
 
+    const json = JSON.stringify(file, null, 2)
+    const limit = manifestLimitError(json, plugins.length)
+    if (limit) return { ok: false, file: null, json: '', count: 0, skipped, error: limit }
+
     return {
       ok: true,
       file,
-      json: JSON.stringify(file, null, 2),
+      json,
       count: plugins.length,
       skipped,
       error: null
@@ -216,8 +220,7 @@ function normalizeEntry(raw: unknown): ManifestEntry | null {
   if (!name || !PACKAGE_NAME.test(name)) return null
 
   if (o.spec != null && typeof o.spec !== 'string') return null
-  const rawSpec = nonEmpty(o.spec) ?? name
-  const spec = rawSpec.startsWith(`${name}@`) ? rawSpec.slice(name.length + 1) : rawSpec
+  const spec = normalizeSpec(name, nonEmpty(o.spec) ?? name)
   if (!spec || /[\u0000-\u001f\u007f]/.test(spec) || spec.startsWith('-')) return null
   const kind = classifySpec(spec)
 
@@ -231,6 +234,18 @@ function normalizeEntry(raw: unknown): ManifestEntry | null {
   }
 }
 
+function normalizeSpec(name: string, spec: string): string {
+  return spec.startsWith(`${name}@`) ? spec.slice(name.length + 1).trim() : spec
+}
+
+function manifestLimitError(text: string, entries = 0): string | null {
+  if (text.length > MAX_MANIFEST_BYTES || Buffer.byteLength(text, 'utf8') > MAX_MANIFEST_BYTES) {
+    return '清单过大，最多支持 1 MiB，请拆成多份。'
+  }
+  if (entries > MAX_MANIFEST_ENTRIES) return `清单最多支持 ${MAX_MANIFEST_ENTRIES} 个插件，请拆成多份。`
+  return null
+}
+
 /**
  * 解析清单文本。
  * - `kind` 不匹配 → 给 warning 照收（宽容）；`plugins` 不是数组 → 硬拒。
@@ -239,7 +254,10 @@ function normalizeEntry(raw: unknown): ManifestEntry | null {
 export function parse(text: string): ManifestParseResult {
   const warnings: string[] = []
 
-  const raw = typeof text === 'string' ? text.trim() : ''
+  const input = typeof text === 'string' ? text : ''
+  const sizeError = manifestLimitError(input)
+  if (sizeError) return { ok: false, file: null, error: sizeError, warnings }
+  const raw = input.trim()
   if (!raw) {
     return { ok: false, file: null, error: '清单内容是空的', warnings }
   }
@@ -257,9 +275,18 @@ export function parse(text: string): ManifestParseResult {
 
   const o = data as Record<string, unknown>
 
+  const version = o['version']
+  if (version !== undefined && version !== MANIFEST_VERSION) {
+    return { ok: false, file: null, error: `不支持这个清单版本；当前仅支持版本 ${MANIFEST_VERSION}。`, warnings }
+  }
+
   const pluginsRaw = o['plugins']
   if (!Array.isArray(pluginsRaw)) {
     return { ok: false, file: null, error: '清单格式不对：缺少 plugins 数组', warnings }
+  }
+
+  if (pluginsRaw.length > MAX_MANIFEST_ENTRIES) {
+    return { ok: false, file: null, error: `清单最多支持 ${MAX_MANIFEST_ENTRIES} 个插件，请拆成多份。`, warnings }
   }
 
   const kind = nonEmpty(o['kind'])
@@ -294,7 +321,7 @@ export function parse(text: string): ManifestParseResult {
 
   const file: ManifestFile = {
     kind: MANIFEST_KIND,
-    version: 1,
+    version: MANIFEST_VERSION,
     exportedAt: nonEmpty(o['exportedAt']) ?? '',
     dshVersion: nonEmpty(o['dshVersion']),
     profile: nonEmpty(o['profile']) ?? '',
@@ -437,6 +464,16 @@ function emptyPreview(profile: string, error: string): ManifestPreview {
   }
 }
 
+function changedFields(entry: ManifestEntry, current: PluginRecord): string[] {
+  const fields: string[] = []
+  const spec = nonEmpty(current.spec)
+  if (entry.spec !== entry.name && spec && normalizeSpec(entry.name, spec) !== entry.spec) fields.push('来源或版本约束')
+  if (entry.version && current.version && entry.version !== current.version) fields.push('已装版本')
+  if (entry.inBundles !== undefined && entry.inBundles !== current.inBundles) fields.push('加载配置')
+  if (entry.disabled !== undefined && entry.disabled !== Boolean(current.disabled || current.disabledInPatch)) fields.push('停用状态')
+  return fields
+}
+
 /**
  * 导入前预览：这份清单里哪些已经装了、哪些缺、以及要给 pnpm 什么 spec。
  * 只读，绝不改 profile。
@@ -451,23 +488,36 @@ export async function preview(profile: string, text: string): Promise<ManifestPr
   const file = parsed.file
   const warnings = parsed.warnings.slice()
 
-  /* 当前 profile 已装的包名集合 */
-  const installed = new Set<string>()
-  let list: PluginRecord[] = []
+  // 只读。即使同名包有差异，也不自动覆盖用户已安装的版本或加载设置。
+  const installed = new Map<string, PluginRecord>()
   try {
-    list = await inventory.listPlugins(target)
-  } catch {
-    list = []
-  }
-  for (const rec of Array.isArray(list) ? list : []) {
-    if (rec && rec.installed === true && rec.name) installed.add(rec.name)
+    for (const rec of await inventory.listPlugins(target, { strict: true })) {
+      if (rec.installed && rec.name) installed.set(rec.name, rec)
+    }
+  } catch (error) {
+    return emptyPreview(target, `无法读取当前配置的已装插件：${textOf(error)}`)
   }
 
   const present: string[] = []
   const missing: ManifestEntry[] = []
+  const differences: string[] = []
+  let differenceCount = 0
   for (const e of file.plugins) {
-    if (installed.has(e.name)) present.push(e.name)
-    else missing.push(e)
+    const current = installed.get(e.name)
+    if (!current) {
+      missing.push(e)
+      continue
+    }
+    present.push(e.name)
+    const fields = changedFields(e, current)
+    if (fields.length > 0) {
+      differenceCount++
+      if (differences.length < MAX_DIFFERENCE_PREVIEW) differences.push(`${e.name}（${fields.join('、')}）`)
+    }
+  }
+  if (differenceCount > 0) {
+    const more = differenceCount > differences.length ? `，另有 ${differenceCount - differences.length} 个` : ''
+    warnings.push(`${differenceCount} 个同名插件与清单不同，导入时会保留当前设置：${differences.join('、')}${more}。`)
   }
 
   const specs = missing.map(installSpec)
@@ -488,8 +538,6 @@ export async function preview(profile: string, text: string): Promise<ManifestPr
   if (file.profile && file.profile !== target) {
     warnings.push(`这份清单是从 ${file.profile} 导出的，当前是 ${target}`)
   }
-
-  /* 全部已装不算 warning，missing 为空即可，渲染层会显示「没有需要安装的包」 */
 
   return {
     ok: true,

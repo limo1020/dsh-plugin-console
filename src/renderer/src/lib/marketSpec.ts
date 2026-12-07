@@ -50,12 +50,23 @@ export function specFromInstallField(raw: string | null | undefined): string | n
  * url 常常指向子目录（`…/tree/main/packages/xxx`），所以只取前两段；
  * 不是 GitHub 的地址返回 null（那种情况不猜 spec）。
  */
-export function repoOfUrl(url: string | null | undefined): string | null {
-  if (!url) return null
-  const m = /github\.com\/([^/?#]+)\/([^/?#]+)/.exec(url)
+function githubPath(raw: string | null | undefined): string | null {
+  if (!raw) return null
+  try {
+    const url = new URL(raw)
+    return url.protocol === 'https:' && url.hostname === 'github.com' && !url.username && !url.password
+      ? url.pathname : null
+  } catch {
+    return null
+  }
+}
+
+function repoOfUrl(url: string | null | undefined): string | null {
+  const path = githubPath(url)
+  const m = /^\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_.-]+)(?:\/|$)/.exec(path ?? '')
   if (!m) return null
-  const repo = m[2].replace(/\.git$/, '')
-  if (!m[1] || !repo || repo === 'tree') return null
+  const repo = m[2]!.replace(/\.git$/i, '')
+  if (!repo || repo === 'tree' || repo === '.' || repo === '..') return null
   return `${m[1]}/${repo}`
 }
 
@@ -64,11 +75,11 @@ export function repoOfUrl(url: string | null | undefined): string | null {
  * （`archify#integrations/deepseek-harness`）；
  * 没有 `#` 就从 url 的 `/tree/<ref>/<sub>` 里抠。含 `..` 的一律不要。
  */
-export function subdirOfEntry(entry: MarketEntry): string | null {
+function subdirOfEntry(entry: MarketEntry): string | null {
   const hash = entry.name.indexOf('#')
   const fromName = hash >= 0 ? entry.name.slice(hash + 1) : ''
   if (fromName && !fromName.includes('..')) return fromName.replace(/^\/+|\/+$/g, '') || null
-  const m = /github\.com\/[^/]+\/[^/]+\/(?:tree|blob)\/[^/]+\/(.+)$/.exec(entry.url ?? '')
+  const m = /^\/[^/]+\/[^/]+\/(?:tree|blob)\/[^/]+\/(.+)$/.exec(githubPath(entry.url) ?? '')
   if (m && m[1] && !m[1].includes('..')) return m[1].replace(/^\/+|\/+$/g, '') || null
   return null
 }
@@ -96,14 +107,4 @@ export function marketSpecOf(entry: MarketEntry): string {
 
   const bare = entry.name.split('#')[0]?.trim() ?? ''
   return /\s/.test(bare) ? '' : bare
-}
-
-/**
- * 这个 spec 是不是「本地路径」形态 —— 展示时要能跟 npm / git 区分开。
- * 目录里正常不会有，留着是为了界面上说清楚。
- */
-export function specKindLabel(spec: string): string {
-  if (/^(file|link|workspace):/i.test(spec)) return '本地路径'
-  if (/^github:/i.test(spec) || /^git\+|\.git(#|$)/i.test(spec)) return 'GitHub'
-  return 'npm'
 }

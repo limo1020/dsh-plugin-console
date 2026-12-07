@@ -1,3 +1,4 @@
+import { Lock } from 'lucide-react'
 import type { PluginRecord } from '../../../shared/types'
 import { pluginDesc } from '../lib/desc'
 import { describeSource, orDash } from '../lib/format'
@@ -42,6 +43,7 @@ export function PluginRow({ rec, selected, picked, onTogglePick }: {
             title={rec.name} aria-expanded={selected}>{rec.name}</button>
           <div className="prow__meta">
             <span className="prow__source">{source.label}</span>
+          {rec.updateHeld ? <span role="img" aria-label="已锁定批量更新" title="已锁定批量更新"><Lock size={12} /></span> : null}
             {description ? <span className="prow__desc truncate" title={description}>{description}</span> : null}
           </div>
         </div>

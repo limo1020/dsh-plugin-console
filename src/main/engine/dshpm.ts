@@ -172,44 +172,6 @@ function loadEsm<T>(entry: string): Promise<T> {
   return promise as Promise<T>
 }
 
-/** 打补丁：官方 reconcile 会自己读 `dsh.bundle.patch`，这里只负责把它接出来给外部判断用。 */
-export interface BundleProbe {
-  /** 该包是不是一个「profile 层」（决定要不要留在 bundles 里）。 */
-  isBundle: boolean
-  /** 该包声明的 dsh 要求（用于界面上标「与当前运行时可能不兼容」）。 */
-  manifests: string[]
-}
-
-/** 读某个已装包是否声明了 `dsh.bundle.patch`——与官方 `bundleManifest()` 同一判据。 */
-export async function probeBundle(
-  installRoot: string | null,
-  profileDir: string,
-  name: string,
-): Promise<BundleProbe | null> {
-  const paths = resolveOfficialPaths(installRoot)
-  if (!paths) return null
-  try {
-    const ops = await loadEsm<Record<string, unknown>>(paths.opsEntry)
-    const manifest = ops['bundleManifest']
-    if (typeof manifest !== 'function') return null
-    const result = (manifest as (n: string, d: string, a: string) => Record<string, unknown> | undefined)(
-      name,
-      profileDir,
-      paths.installAnchor,
-    )
-    if (!result) return { isBundle: false, manifests: [] }
-    const bundle = (result['dsh'] as Record<string, unknown> | undefined)?.['bundle'] as
-      | Record<string, unknown>
-      | undefined
-    const patches = Array.isArray(bundle?.['patch']) ? (bundle!['patch'] as unknown[]) : [bundle?.['patch']]
-    return {
-      isBundle: true,
-      manifests: patches.filter((p): p is string => typeof p === 'string'),
-    }
-  } catch {
-    return null
-  }
-}
 
 export class OfficialUnavailableError extends Error {
   constructor(message: string) {
@@ -218,24 +180,27 @@ export class OfficialUnavailableError extends Error {
   }
 }
 
-/** 官方 withFileLock 的窄包装；拿不到官方模块时直接执行，由调用方决定要不要退化。 */
+/**
+ * 没有可用的官方运行时才直接执行；一旦找到了锁，锁或回调的失败都向上返回，
+ * 避免把锁超时变成无锁写入，或把已经执行过的回调重放。
+ */
 export async function withOfficialLock<T>(
   installRoot: string | null,
   file: string,
   operation: () => Promise<T>,
-  options?: { waitMs?: number; signal?: AbortSignal },
+  options?: { waitMs?: number; signal?: AbortSignal; required?: boolean },
 ): Promise<T> {
   const paths = resolveOfficialPaths(installRoot)
-  if (!paths) return operation()
-  try {
-    const atomic = await loadEsm<OfficialAtomicWrite>(paths.atomicEntry)
-    if (typeof atomic.withFileLock === 'function') {
-      return await atomic.withFileLock(file, operation, options)
-    }
-  } catch {
-    // 锁拿不到不能把操作一起废掉：退化成直接执行（自建路径自己还有一层备份）。
+  const { required, ...lockOptions } = options ?? {}
+  if (!paths) {
+    if (required) throw new Error('此操作需要 DSH 官方文件锁，未修改配置。')
+    return operation()
   }
-  return operation()
+  const atomic = await loadEsm<OfficialAtomicWrite>(paths.atomicEntry)
+  if (typeof atomic.withFileLock !== 'function') {
+    throw new Error('DSH 文件锁不可用，未修改配置。请确认 DSH 安装完整后再试。')
+  }
+  return atomic.withFileLock(file, operation, lockOptions)
 }
 
 /** 运行中的官方调用，按 opId 归组——官方路径没有我们自己的子进程句柄，取消只能走 AbortSignal。 */
@@ -254,11 +219,6 @@ export function abortOfficial(opId: string): boolean {
   return hit
 }
 
-/** 有没有官方调用在跑（给「取消」按钮判断用）。 */
-export function officialRunning(opId: string): boolean {
-  const group = activeSignals.get(opId)
-  return group !== undefined && group.size > 0
-}
 
 /**
  * 跑一轮官方 profile 改动。

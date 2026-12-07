@@ -43,11 +43,6 @@ export function formatDateTime(ts: number | null | undefined): string {
   )}:${pad(d.getMinutes())}`
 }
 
-/** 日志行用的时钟 HH:mm:ss */
-export function formatClock(ts: number): string {
-  const d = new Date(ts)
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-}
 
 /** 相对时间；超过 7 天回落成绝对时间 */
 export function formatRelativeTime(ts: number | null | undefined): string {
@@ -55,7 +50,7 @@ export function formatRelativeTime(ts: number | null | undefined): string {
   const diff = Date.now() - ts
   if (diff < 0) return '刚刚'
   const sec = Math.floor(diff / 1000)
-  if (sec < 45) return '刚刚'
+  if (sec < 60) return '刚刚'
   const min = Math.floor(sec / 60)
   if (min < 60) return `${min} 分钟前`
   const hour = Math.floor(min / 60)
@@ -66,59 +61,6 @@ export function formatRelativeTime(ts: number | null | undefined): string {
   return formatDateTime(ts)
 }
 
-/** 时长 1.24s / 820ms */
-export function formatDuration(ms: number): string {
-  if (!Number.isFinite(ms) || ms < 0) return EMPTY
-  if (ms < 1000) return `${Math.round(ms)}ms`
-  return `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)}s`
-}
-
-/* ------------------------------- 版本 ------------------------------- */
-
-function parseVersion(v: string): { core: number[]; pre: string | null } {
-  const trimmed = v.trim().replace(/^[v=]+/, '').split('+')[0]
-  const dash = trimmed.indexOf('-')
-  const corePart = dash === -1 ? trimmed : trimmed.slice(0, dash)
-  const pre = dash === -1 ? null : trimmed.slice(dash + 1)
-  const core = corePart.split('.').map((p) => {
-    const n = Number.parseInt(p.replace(/[^0-9].*$/, ''), 10)
-    return Number.isFinite(n) ? n : 0
-  })
-  return { core, pre: pre || null }
-}
-
-/**
- * 版本比较（semver-lite）：
- * a > b → 1；a < b → 0 以下 -1；相等 → 0。
- * 只比数字段 + 有无预发布后缀，不处理 build metadata。
- */
-export function compareVersions(a: string | null | undefined, b: string | null | undefined): number {
-  if (!a && !b) return 0
-  if (!a) return -1
-  if (!b) return 1
-  const va = parseVersion(a)
-  const vb = parseVersion(b)
-  const len = Math.max(va.core.length, vb.core.length)
-  for (let i = 0; i < len; i += 1) {
-    const x = va.core[i] ?? 0
-    const y = vb.core[i] ?? 0
-    if (x > y) return 1
-    if (x < y) return -1
-  }
-  if (va.pre && !vb.pre) return -1
-  if (!va.pre && vb.pre) return 1
-  if (va.pre && vb.pre && va.pre !== vb.pre) return va.pre > vb.pre ? 1 : -1
-  return 0
-}
-
-/** latest 是否比 current 新 */
-export function isNewer(
-  latest: string | null | undefined,
-  current: string | null | undefined
-): boolean {
-  if (!latest || !current) return false
-  return compareVersions(latest, current) > 0
-}
 
 /* ------------------------------- 来源 / 更新类型 ------------------------------- */
 
@@ -157,26 +99,6 @@ export function describeUpdateKind(kind: UpdateKind): string {
   return UPDATE_KIND_LABEL[kind] ?? '无需更新'
 }
 
-/* ------------------------------- 杂项 ------------------------------- */
-
-/** 长路径中间省略，保留盘符与尾部 */
-export function shortPath(path: string | null | undefined, max = 54): string {
-  if (!path) return EMPTY
-  if (path.length <= max) return path
-  const head = path.slice(0, Math.max(8, Math.floor(max * 0.42)))
-  const tail = path.slice(-Math.max(8, Math.floor(max * 0.5)))
-  return `${head}…${tail}`
-}
-
-export function plural(n: number, unit: string): string {
-  return `${n} ${unit}`
-}
-
-/** 「3 / 12」进度文本 */
-export function formatProgress(done: number, total: number): string {
-  if (!Number.isFinite(total) || total <= 0) return '准备中…'
-  return `${done} / ${total}`
-}
 
 export function percentOf(done: number, total: number): number {
   if (!Number.isFinite(total) || total <= 0) return 0
@@ -189,5 +111,3 @@ export function orDash(value: string | null | undefined): string {
   const s = String(value).trim()
   return s.length ? s : EMPTY
 }
-
-export const EMPTY_TEXT = EMPTY

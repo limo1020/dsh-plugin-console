@@ -3,7 +3,7 @@
  *
  * 两条分支：
  *   - npm 分支：拉完整 packument（`<registry>/<包名>`），把 dist-tags 与全部正式版本
- *     折成 VersionOption 列表；版本排序与升降判断一律走 updates.compareVersions。
+ *     折成 VersionOption 列表；版本排序与升降判断一律走 version-order.compareVersions。
  *   - git 分支：**不走 api.github.com**（未认证 60 次/小时，实测出口 IP 早被打光），
  *     改用本机 `git ls-remote --symref --refs --heads --tags <url>` 拿 refs。
  *
@@ -19,7 +19,7 @@ import * as net from './net'
 import { readGitRefs } from './remote'
 import { get as getSettings } from './settings'
 import { parseSpec } from './spec'
-import { compareVersions } from './updates'
+import { compareVersions } from './version-order'
 
 /* ------------------------------------------------------------------ *
  * 常量
@@ -89,10 +89,6 @@ function writeCache(key: string, data: VersionList): void {
   cache.set(key, { at: Date.now(), data: cloneList(data) })
 }
 
-/** 清空版本列表缓存（换 registry / 换代理 / 手动刷新时调） */
-export function clearVersionsCache(): void {
-  cache.clear()
-}
 
 /* ------------------------------------------------------------------ *
  * 小工具

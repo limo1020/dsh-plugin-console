@@ -1,7 +1,6 @@
 import { dialog } from 'electron'
-import type { BrowserWindow, OpenDialogOptions, SaveDialogOptions } from 'electron'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import type { BrowserWindow, SaveDialogOptions } from 'electron'
+import { writeFileSync } from 'node:fs'
 
 import type { AppSettings, ThemeExportFile, ThemeFileResult, ThemeSpec } from '../../shared/types'
 import * as settings from './settings'
@@ -222,24 +221,4 @@ export function importTheme(text: string): ThemeSpec {
   const incomingId = typeof spec0.id === 'string' ? spec0.id : ''
   const clash = !incomingId || BUILTIN.some((x) => x.id === incomingId) || (settings.get().customThemes ?? []).some((x) => x.id === incomingId)
   return save({ ...spec0, name, id: clash ? '' : incomingId })
-}
-
-/** 从文件导入（走系统对话框） */
-export async function importThemeFile(win: BrowserWindow | null): Promise<ThemeSpec> {
-  const opts: OpenDialogOptions = {
-    title: '导入主题包',
-    buttonLabel: '导入',
-    properties: ['openFile'],
-    filters: [{ name: 'DSH 主题包', extensions: ['json'] }]
-  }
-  const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
-  if (res.canceled || res.filePaths.length === 0) throw new Error('已取消')
-  const p = res.filePaths[0]
-  if (!existsSync(p)) throw new Error('这个文件不存在')
-  return importTheme(readFileSync(p, 'utf8'))
-}
-
-/** 主题包默认存到哪（给「打开导出目录」之类的入口用） */
-export function suggestPath(name: string): string {
-  return join(process.cwd(), `${sanitizeFileName(name)}.dsh-theme.json`)
 }

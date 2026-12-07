@@ -38,7 +38,6 @@ import type {
   RuntimeSourceInfo,
   SearchHit,
   SystemFontsResult,
-  ThemeExportFile,
   ThemeFileResult,
   ThemeSpec,
   UpdateCheckProgress,
@@ -161,7 +160,7 @@ export interface DshConsoleApi {
   onNetHealthChanged(cb: (value: NetHealth) => void): () => void
   runtimeInfo(): Promise<RuntimeInfo>
   profiles(): Promise<ProfileSummary[]>
-  plugins(profile: string, opts?: { deep?: boolean }): Promise<PluginRecord[]>
+  plugins(profile: string, opts?: { sizeFor?: string; strict?: boolean; withConsoleMetadata?: boolean }): Promise<PluginRecord[]>
 
   checkUpdates(profile: string, names?: string[]): Promise<Record<string, PluginRecord>>
   registryLookup(profile: string, name: string): Promise<RegistryPackument>
@@ -349,7 +348,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   installRoot: null,
   defaultProfile: null,
   registry: 'https://registry.npmjs.org',
-  proxy: 'http://127.0.0.1:65535',
+  proxy: null,
   autoFallback: true,
   extraPnpmArgs: '',
   concurrency: 6,

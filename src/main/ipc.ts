@@ -20,7 +20,9 @@ import type {
 
 import * as env from './engine/env'
 import { annotateDescriptions } from './engine/catalogZh'
+import { matchesRollbackPoint, readRollbackPoints, ROLLBACK_ID } from './engine/plugin-rollback'
 import * as inventory from './engine/inventory'
+import { readUpdateHolds } from './engine/update-holds'
 import * as updates from './engine/updates'
 import * as spec from './engine/spec'
 import * as ops from './engine/ops'
@@ -48,10 +50,94 @@ const OP_LABELS: Record<OpRequest['kind'], string> = {
   uninstall: '卸载插件',
   update: '更新插件',
   'update-all': '批量更新',
+  rollback: '回退插件',
+  'hold-update': '锁定批量更新',
+  'unhold-update': '解除批量更新锁定',
   enable: '启用插件',
   disable: '停用插件',
   repair: '修复依赖',
   'install-manifest': '导入清单'
+}
+
+const consoleWindows = new WeakMap<Electron.WebContents, (url: string) => boolean>()
+
+function pageIdentity(raw: string): string | null {
+  try {
+    const url = new URL(raw)
+    if (url.username || url.password) return null
+    url.search = ''
+    url.hash = ''
+    return url.href
+  } catch {
+    return null
+  }
+}
+
+/** 顶层窗口导航与 IPC 使用同一入口白名单，不允许子帧调用主进程。 */
+export function trustConsoleWindow(win: BrowserWindow, entryUrl: string): (url: string) => boolean {
+  const entry = pageIdentity(entryUrl)
+  const matches = (url: string) => entry !== null && pageIdentity(url) === entry
+  consoleWindows.set(win.webContents, matches)
+  return matches
+}
+
+function handleConsoleIpc<T extends unknown[], R>(
+  channel: string,
+  callback: (event: Electron.IpcMainInvokeEvent, ...args: T) => R
+): void {
+  ipcMain.handle(channel, (event, ...args: T) => {
+    const frame = event.senderFrame
+    const mainFrame = event.sender.mainFrame
+    const matches = consoleWindows.get(event.sender)
+    if (!frame || !mainFrame || !matches ||
+        frame.processId !== mainFrame.processId || frame.routingId !== mainFrame.routingId || !matches(frame.url)) {
+      throw new Error('拒绝来自非插件台页面的请求')
+    }
+    return callback(event, ...args)
+  })
+}
+
+const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function requireProfileName(profile: unknown): asserts profile is string {
+  if (typeof profile !== 'string' || !profile.trim() || profile !== profile.trim() ||
+      profile === '.' || profile.includes('..') || /[\\/:\u0000-\u001f]/.test(profile)) {
+    throw new Error('无效的 DSH 配置名称')
+  }
+}
+
+function requireOpRequest(value: unknown): asserts value is OpRequest {
+  if (!isRecord(value) || typeof value.kind !== 'string' || !Object.hasOwn(OP_LABELS, value.kind)) {
+    throw new Error('无效的插件操作')
+  }
+  requireProfileName(value.profile)
+  const packageName = (name: unknown) => typeof name === 'string' && name.length <= 214 && PACKAGE_NAME.test(name)
+  if (value.targets !== undefined && (!Array.isArray(value.targets) || value.targets.length > 500 ||
+      !value.targets.every(packageName))) {
+    throw new Error('无效的插件列表')
+  }
+  if (value.kind === 'rollback' && (!Array.isArray(value.targets) || value.targets.length !== 1 ||
+      typeof value.rollbackId !== 'string' || !ROLLBACK_ID.test(value.rollbackId))) {
+    throw new Error('请选择一个有效的插件回退点')
+  }
+  if ((value.kind === 'hold-update' || value.kind === 'unhold-update') &&
+      (!Array.isArray(value.targets) || value.targets.length !== 1)) throw new Error('请选择一个插件')
+  if (value.expectedName !== undefined && !packageName(value.expectedName)) throw new Error('无效的插件名')
+  if (value.spec !== undefined && (typeof value.spec !== 'string' ||
+      value.spec.length > (value.kind === 'install-manifest' ? 2 * 1024 * 1024 : 4096))) {
+    throw new Error('无效或过长的安装来源')
+  }
+  for (const map of [value.versions, value.specs]) {
+    if (map !== undefined && (!isRecord(map) || Object.keys(map).length > 500 ||
+        !Object.entries(map).every(([name, spec]) =>
+          packageName(name) && typeof spec === 'string' && spec.length <= 2048 && !/[\u0000-\u001f]/.test(spec)))) {
+      throw new Error('无效的插件版本或来源')
+    }
+  }
 }
 
 export function broadcast(channel: string, payload: unknown): void {
@@ -128,27 +214,27 @@ function stateOf(win: BrowserWindow): WindowState {
 export function registerIpc(): void {
   onActivity((entries) => broadcast(EV.activity, entries))
   activity('app', 'info', `DSH 插件台 ${app.getVersion()} 已启动`, { detail: `Electron ${process.versions.electron} · ${process.platform} ${process.arch}` })
-  ipcMain.handle(CH.activityList, () => activityList())
-  ipcMain.handle(CH.activityCopy, (_event, text: string) => clipboard.writeText(text))
-  ipcMain.handle(CH.activityOpenFolder, async () => {
+  handleConsoleIpc(CH.activityList, () => activityList())
+  handleConsoleIpc(CH.activityCopy, (_event, text: string) => clipboard.writeText(text))
+  handleConsoleIpc(CH.activityOpenFolder, async () => {
     const error = await shell.openPath(app.getPath('userData'))
     if (error) throw new Error(error)
   })
   /* ---------------- 环境 / 清单 ---------------- */
 
-  ipcMain.handle(CH.runtimeInfo, async () => env.getRuntimeInfo())
+  handleConsoleIpc(CH.runtimeInfo, async () => env.getRuntimeInfo())
 
   /**
    * 重新探测：带 async 深挖（注册表 / 运行中的进程 / WScript）重跑一遍，返回完整 RuntimeInfo。
    * 用户手动指定目录、或者「先开插件台后装 DSH」之后点「重新检测」都走这里。
    */
-  ipcMain.handle(CH.envRedetect, async () => {
+  handleConsoleIpc(CH.envRedetect, async () => {
     await detectEnvironment('手动重新检测', true)
     return env.getRuntimeInfo()
   })
 
   /** 只读诊断：每条路由试了什么、成没成 —— 探测失败时让用户截一张图就能说清现场 */
-  ipcMain.handle(CH.envDiagnose, async () => env.getDiscoverySteps())
+  handleConsoleIpc(CH.envDiagnose, async () => env.getDiscoverySteps())
 
   /**
    * 系统原生的「选择文件夹」。
@@ -156,7 +242,7 @@ export function registerIpc(): void {
    * 为什么必须有：自动探测再全也覆盖不到「用户把整个目录拷到别的盘、还改了名」这种情况，
    * 而让用户手打路径是这道题里最差的一种交互。取消 → null，渲染层据此不作任何改动。
    */
-  ipcMain.handle(CH.pickDirectory, async (e, title: string, defaultPath?: string) => {
+  handleConsoleIpc(CH.pickDirectory, async (e, title: string, defaultPath?: string) => {
     const opts: Electron.OpenDialogOptions = {
       properties: ['openDirectory'],
       title: typeof title === 'string' && title.trim() !== '' ? title : '选择文件夹'
@@ -176,7 +262,7 @@ export function registerIpc(): void {
    * 选到 exe 的那一刻，dirname 就一定是安装根 —— 没有「选错一层」的可能，
    * 也不依赖目录结构标准（绿色版 / 整目录拷贝都行，exe 在就能启动）。
    */
-  ipcMain.handle(CH.pickDshExe, async (e) => {
+  handleConsoleIpc(CH.pickDshExe, async (e) => {
     const opts: Electron.OpenDialogOptions = {
       properties: ['openFile'],
       title: '选择 DeepSeek Harness 的程序文件（DeepSeek Harness.exe）',
@@ -197,7 +283,7 @@ export function registerIpc(): void {
    *   ② 压根没装桌面端（或装在别的用户下探不到）→ 我们没有任何东西可拷，只能让用户指路
    * 这两种在界面上必须是两句话，所以按钮出现之前先问一次。
    */
-  ipcMain.handle(CH.runtimeSource, async () => provision.inspectRuntimeSource({ deep: true }))
+  handleConsoleIpc(CH.runtimeSource, async () => provision.inspectRuntimeSource({ deep: true }))
 
   /**
    * 真的把运行时拷进 <DSH_HOME>/dsh-runtimes。
@@ -206,7 +292,11 @@ export function registerIpc(): void {
    * 没有进度的按钮和卡死没有区别）。结束之后再推一次 envChanged，
    * 界面据此自己从「装不了插件」变成可用，不需要用户重启或手点重检测。
    */
-  ipcMain.handle(CH.runtimeProvision, async (_e, parts?: RuntimePayloadPart[]) => {
+  handleConsoleIpc(CH.runtimeProvision, async (_e, parts?: RuntimePayloadPart[]) => {
+    if (parts !== undefined && (!Array.isArray(parts) || !parts.length || parts.length > 3 ||
+        parts.some((part) => !['node', 'pnpm', 'python'].includes(part)))) {
+      throw new Error('无效的运行时载荷')
+    }
     const result = await provision.provisionRuntime({
       parts,
       onProgress: (p: ProvisionProgress) => broadcast(EV.provisionProgress, p)
@@ -227,40 +317,63 @@ export function registerIpc(): void {
     return result
   })
 
-  ipcMain.handle(CH.profiles, async () => inventory.listProfiles())
+  handleConsoleIpc(CH.profiles, async () => inventory.listProfiles())
 
 
-  ipcMain.handle(CH.plugins, async (_e, profile: string, opts?: { deep?: boolean }) => {
-    void market.localCatalog()
-    return annotateDescriptions(await inventory.listPlugins(profile, opts))
+  handleConsoleIpc(CH.plugins, async (_e, profile: string, opts?: unknown) => {
+    requireProfileName(profile)
+    if (opts !== undefined && (!isRecord(opts) ||
+        (opts.strict !== undefined && typeof opts.strict !== 'boolean') ||
+        (opts.withConsoleMetadata !== undefined && typeof opts.withConsoleMetadata !== 'boolean') ||
+        (opts.sizeFor !== undefined && (typeof opts.sizeFor !== 'string' || !PACKAGE_NAME.test(opts.sizeFor))))) {
+      throw new Error('无效的插件列表选项')
+    }
+    const strict = isRecord(opts) && opts.strict === true
+    const sizeFor = isRecord(opts) && typeof opts.sizeFor === 'string' ? opts.sizeFor : undefined
+    const withMetadata = !strict || (isRecord(opts) && opts.withConsoleMetadata === true)
+    if (withMetadata) void market.localCatalog()
+    const plugins = await inventory.listPlugins(profile, { ...(sizeFor ? { sizeFor } : {}), strict })
+    if (!withMetadata) return plugins
+    if (!plugins.length) return plugins
+    const profileDir = env.getProfileDir(profile)
+    const points = new Map(readRollbackPoints(profileDir).map((p) => [p.name, p]))
+    let held: ReadonlySet<string> | undefined
+    try { held = readUpdateHolds(profileDir) } catch { /* Keep inventory usable. Batch writes fail closed. */ }
+    for (const plugin of plugins) {
+      if (held?.has(plugin.name)) plugin.updateHeld = true
+      const point = points.get(plugin.name)
+      if (point && matchesRollbackPoint(point, plugin)) plugin.rollback = { id: point.id, version: point.version }
+    }
+    return annotateDescriptions(plugins)
   })
 
   /* ---------------- 更新检查 ---------------- */
 
-  ipcMain.handle(CH.checkUpdates, async (_e, profile: string, names?: string[]) => {
+  handleConsoleIpc(CH.checkUpdates, async (_e, profile: string, names?: string[]) => {
     const runId = `check-${Date.now()}-${++opSeq}`
     return updates.checkUpdates(profile, names, (p: UpdateCheckProgress) => broadcast(EV.updateProgress, p), runId)
   })
 
-  ipcMain.handle(CH.registryLookup, async (_e, _profile: string, name: string) =>
+  handleConsoleIpc(CH.registryLookup, async (_e, _profile: string, name: string) =>
     net.registryPackument(name)
   )
 
-  ipcMain.handle(CH.registrySearch, async (_e, query: string, limit?: number) =>
+  handleConsoleIpc(CH.registrySearch, async (_e, query: string, limit?: number) =>
     annotateDescriptions(await net.npmSearch(query, limit ?? 25))
   )
 
   /* ---------------- 来源解析 ---------------- */
 
-  ipcMain.handle(CH.parseSpec, async (_e, input: string) => spec.parseSpec(input))
+  handleConsoleIpc(CH.parseSpec, async (_e, input: string) => spec.parseSpec(input))
 
-  ipcMain.handle(CH.installPreview, async (_e, profile: string, input: string) =>
+  handleConsoleIpc(CH.installPreview, async (_e, profile: string, input: string) =>
     ops.installPreview(profile, input)
   )
 
   /* ---------------- 操作 ---------------- */
 
-  ipcMain.handle(CH.runOp, async (_e, req: OpRequest) => {
+  handleConsoleIpc(CH.runOp, async (_e, req: unknown) => {
+    requireOpRequest(req)
     const opId = `op-${Date.now()}-${++opSeq}`
     activity('operations', 'info', `${OP_LABELS[req.kind]} · ${req.profile}`, {
       runId: opId,
@@ -288,11 +401,11 @@ export function registerIpc(): void {
     return result
   })
 
-  ipcMain.handle(CH.cancelOp, async (_e, opId: string) => ops.cancelOp(opId))
+  handleConsoleIpc(CH.cancelOp, async (_e, opId: string) => ops.cancelOp(opId))
 
   /* ---------------- 杂项 ---------------- */
 
-  ipcMain.handle(CH.revealPath, async (_e, target: string) => {
+  handleConsoleIpc(CH.revealPath, async (_e, target: string) => {
     if (!target) return false
     try {
       if (existsSync(target) && statSync(target).isFile()) {
@@ -308,17 +421,17 @@ export function registerIpc(): void {
     }
   })
 
-  ipcMain.handle(CH.openExternal, async (_e, url: string) => {
+  handleConsoleIpc(CH.openExternal, async (_e, url: string) => {
     if (!/^https?:\/\//i.test(url)) return false
     await shell.openExternal(url)
     return true
   })
 
-  ipcMain.handle(CH.restartDsh, async () => dsh.restartDsh())
+  handleConsoleIpc(CH.restartDsh, async () => dsh.restartDsh())
 
-  ipcMain.handle(CH.settingsGet, async () => settingsStore.get())
+  handleConsoleIpc(CH.settingsGet, async () => settingsStore.get())
 
-  ipcMain.handle(CH.settingsSet, async (_e, patch: Partial<AppSettings>) => {
+  handleConsoleIpc(CH.settingsSet, async (_e, patch: Partial<AppSettings>) => {
     /*
      * 记一笔「谁在什么时候改了哪些键」。
      * 用途不是审计，是排障：用户反馈过「点保存应用就退出了」，而我们当时的现场
@@ -326,6 +439,7 @@ export function registerIpc(): void {
      * 下次再出现就能立刻分清「保存本身有问题」还是「应用是被别的动作带走的」——
      * 顺序是：最后一次保存的键 → 然后没有任何后续日志 = 被杀在这一步之后。
      */
+    if (!isRecord(patch)) throw new Error('无效的设置内容')
     diag('settings-set', `keys=${Object.keys(patch ?? {}).join(',') || '(空)'}`)
     const previous = settingsStore.get()
     const next = settingsStore.set(patch)
@@ -370,7 +484,7 @@ export function registerIpc(): void {
     return settingsStore.get()
   })
 
-  ipcMain.handle(CH.probeDir, async (_e, dir: string) => {
+  handleConsoleIpc(CH.probeDir, async (_e, dir: string) => {
     try {
       const exists = existsSync(dir)
       const isDir = exists ? statSync(dir).isDirectory() : false
@@ -382,7 +496,7 @@ export function registerIpc(): void {
 
   /* ---------------- 版本列表 ---------------- */
 
-  ipcMain.handle(
+  handleConsoleIpc(
     CH.versions,
     async (_e, input: string, opts?: { profile?: string; current?: string | null }) =>
       versions.listVersions(input, opts ?? {})
@@ -390,17 +504,17 @@ export function registerIpc(): void {
 
   /* ---------------- 插件图标 ---------------- */
 
-  ipcMain.handle(CH.pluginIcon, async (_e, profile: string, name: string) =>
+  handleConsoleIpc(CH.pluginIcon, async (_e, profile: string, name: string) =>
     icon.pluginIcon(profile, name)
   )
 
   /* ---------------- 插件市场（dshmarket 目录） ---------------- */
 
-  ipcMain.handle(CH.marketList, async (_e, opts?: MarketListOptions) => market.marketList(opts))
+  handleConsoleIpc(CH.marketList, async (_e, opts?: MarketListOptions) => market.marketList(opts))
 
   /* ---------------- 插件图集（README 截图） ---------------- */
 
-  ipcMain.handle(CH.pluginGallery, (e, profile: string, name: string, options?: GalleryOptions) => {
+  handleConsoleIpc(CH.pluginGallery, (e, profile: string, name: string, options?: GalleryOptions) => {
     const requestId = typeof options?.requestId === 'string' ? options.requestId : ''
     const sender = e.sender
     return gallery.pluginGallery(profile, name, options, requestId ? (update) => {
@@ -414,7 +528,7 @@ export function registerIpc(): void {
 
   /* ---------------- 代理 ---------------- */
 
-  ipcMain.handle(CH.proxyTest, async (_e, input: string) => proxy.testProxy(input))
+  handleConsoleIpc(CH.proxyTest, async (_e, input: string) => proxy.testProxy(input))
 
   /* ---------------- 网络健康（代理探活 + 自动回退） ----------------
    *
@@ -425,12 +539,13 @@ export function registerIpc(): void {
    *   3. 启动时把 settings 里的 autoFallback 回灌进去 —— nethealth 自己的
    *      onChange 只盯着 proxy 那个键，不读 autoFallback。
    */
-  ipcMain.handle(CH.netHealthGet, async () => nethealth.snapshot())
-  ipcMain.handle(CH.netHealthProbe, async (_e, force?: boolean) => nethealth.probeNow(force === true, true))
-  ipcMain.handle(CH.netHealthSetAutoFallback, async (_e, on: boolean) => {
-    nethealth.setAutoFallback(on === true)
-    // 开关本身也是设置的一部分：落盘，这样重启后还是用户选的那个
-    settingsStore.set({ autoFallback: on === true })
+  handleConsoleIpc(CH.netHealthGet, async () => nethealth.snapshot())
+  handleConsoleIpc(CH.netHealthProbe, async (_e, force?: boolean) => nethealth.probeNow(force === true, true))
+  handleConsoleIpc(CH.netHealthSetAutoFallback, async (_e, on: boolean) => {
+    if (typeof on !== 'boolean') throw new Error('无效的网络回退设置')
+    // 保存成功后才改变运行时路由，避免设置写失败时仍改了网络行为。
+    settingsStore.set({ autoFallback: on })
+    nethealth.setAutoFallback(on)
     return nethealth.snapshot()
   })
 
@@ -441,49 +556,49 @@ export function registerIpc(): void {
 
   /* ---------------- DSH 进程 ---------------- */
 
-  ipcMain.handle(CH.dshStatus, async () => dshproc.status())
-  ipcMain.handle(CH.dshStart, async () => dshproc.start())
-  ipcMain.handle(CH.dshStop, async () => dshproc.stop())
+  handleConsoleIpc(CH.dshStatus, async () => dshproc.status())
+  handleConsoleIpc(CH.dshStart, async () => dshproc.start())
+  handleConsoleIpc(CH.dshStop, async () => dshproc.stop())
 
   /* 进程状态变了就推给界面：托盘菜单和主界面按钮共用同一份真相 */
   dshproc.watch((s: DshStatus) => broadcast(EV.dshStatus, s), 4000)
 
   /* ---------------- 清单导出 / 导入 ---------------- */
 
-  ipcMain.handle(CH.exportManifest, async (e, profile: string) => {
+  handleConsoleIpc(CH.exportManifest, async (e, profile: string) => {
     const win = BrowserWindow.fromWebContents(e.sender)
     if (!win) return { ok: false, path: null, count: 0, error: '窗口不存在' }
     return manifest.saveToFile(win, profile)
   })
 
-  ipcMain.handle(CH.importManifest, async (_e, profile: string, text: string) =>
+  handleConsoleIpc(CH.importManifest, async (_e, profile: string, text: string) =>
     manifest.preview(profile, text)
   )
 
   /* ---------------- 主题 ---------------- */
 
-  ipcMain.handle(CH.themesList, async () => themes.list())
+  handleConsoleIpc(CH.themesList, async () => themes.list())
 
-  ipcMain.handle(CH.themeApply, async (_e, id: string) => themes.apply(id))
+  handleConsoleIpc(CH.themeApply, async (_e, id: string) => themes.apply(id))
 
-  ipcMain.handle(CH.themeSave, async (_e, spec: Parameters<typeof themes.save>[0]) =>
+  handleConsoleIpc(CH.themeSave, async (_e, spec: Parameters<typeof themes.save>[0]) =>
     themes.save(spec)
   )
 
-  ipcMain.handle(CH.themeDelete, async (_e, id: string) => themes.remove(id))
+  handleConsoleIpc(CH.themeDelete, async (_e, id: string) => themes.remove(id))
 
-  ipcMain.handle(CH.themeExport, async (e, id: string) =>
+  handleConsoleIpc(CH.themeExport, async (e, id: string) =>
     themes.exportTheme(BrowserWindow.fromWebContents(e.sender), id)
   )
 
-  ipcMain.handle(CH.themeImport, async (_e, text: string) => themes.importTheme(text))
+  handleConsoleIpc(CH.themeImport, async (_e, text: string) => themes.importTheme(text))
 
   /**
    * 外观一键还原。
    * 只还原外观字段（见 settings.resetAppearance 的清单），不碰代理 / 并发 / 安装目录 /
    * 托盘这些会改变安装行为或需要重启的东西；壁纸文件保留，只是取消选中。
    */
-  ipcMain.handle(CH.appearanceReset, async () => {
+  handleConsoleIpc(CH.appearanceReset, async () => {
     const next = settingsStore.resetAppearance()
     env.invalidate()
     return next
@@ -498,15 +613,23 @@ export function registerIpc(): void {
    * 引擎侧只做行级扫描 + 精确替换，别的条目/键/注释不动，写前备份、写时双校验 mtime。
    */
 
-  ipcMain.handle(CH.readFonts, async (_e, profile: string) => fonts.readFonts(profile))
+  handleConsoleIpc(CH.readFonts, async (_e, profile: string) => fonts.readFonts(profile))
 
-  ipcMain.handle(
+  handleConsoleIpc(
     CH.writeFonts,
-    async (_e, profile: string, patch: FontsWriteInput, expectedMtimeMs?: number) =>
-      fonts.writeFonts(profile, patch, expectedMtimeMs)
+    async (_e, profile: string, patch: FontsWriteInput, expectedMtimeMs?: number) => {
+      requireProfileName(profile)
+      if (!isRecord(patch) || Object.entries(patch).some(([key, value]) =>
+        !['text', 'code', 'terminal'].includes(key) ||
+        (value !== null && (typeof value !== 'string' || value.length > 512))) ||
+        (expectedMtimeMs !== undefined && !Number.isFinite(expectedMtimeMs))) {
+        throw new Error('无效的字体设置')
+      }
+      return fonts.writeFonts(profile, patch, expectedMtimeMs)
+    }
   )
 
-  ipcMain.handle(CH.systemFonts, async (_e, force?: boolean) =>
+  handleConsoleIpc(CH.systemFonts, async (_e, force?: boolean) =>
     fonts.listSystemFonts(force === true)
   )
 
@@ -518,11 +641,11 @@ export function registerIpc(): void {
     return fn(win)
   }
 
-  ipcMain.handle(CH.windowMinimize, async (e) => {
+  handleConsoleIpc(CH.windowMinimize, async (e) => {
     withWin(e, (w) => w.minimize())
   })
 
-  ipcMain.handle(CH.windowToggleMaximize, async (e) => {
+  handleConsoleIpc(CH.windowToggleMaximize, async (e) => {
     return withWin(e, (w) => {
       if (w.isMaximized()) w.unmaximize()
       else w.maximize()
@@ -530,11 +653,11 @@ export function registerIpc(): void {
     })
   })
 
-  ipcMain.handle(CH.windowClose, async (e) => {
+  handleConsoleIpc(CH.windowClose, async (e) => {
     withWin(e, (w) => w.close())
   })
 
-  ipcMain.handle(CH.windowState, async (e) => withWin(e, stateOf) ?? { maximized: false, fullscreen: false, focused: true })
+  handleConsoleIpc(CH.windowState, async (e) => withWin(e, stateOf) ?? { maximized: false, fullscreen: false, focused: true })
 
   // DSH can create its profile and unpack its runtime after this app opens.
   const stillMissing = (): boolean => !env.checkRuntime().ok || !env.getInstallRoot() || !env.listProfileNames().length

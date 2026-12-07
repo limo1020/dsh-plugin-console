@@ -1,12 +1,22 @@
 import { BrowserWindow, Notification, nativeImage, nativeTheme, shell, app } from 'electron'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { wireWindowState } from './ipc'
+import { pathToFileURL } from 'node:url'
+import { trustConsoleWindow, wireWindowState } from './ipc'
 import { assetPath, isQuitting } from './tray'
 import * as settings from './engine/settings'
 import { activity } from './activity'
 
-export const RENDERER_URL = process.env['ELECTRON_RENDERER_URL']
+function devRendererUrl(): string | null {
+  if (app.isPackaged) return null
+  try {
+    const url = new URL(process.env['ELECTRON_RENDERER_URL'] ?? '')
+    return ['http:', 'https:'].includes(url.protocol) && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+      && !url.username && !url.password ? url.href : null
+  } catch {
+    return null
+  }
+}
 
 /** 「程序还在托盘里」的提示只弹一次（模块级，进程内有效） */
 let trayHintShown = false
@@ -151,12 +161,20 @@ export function createWindow(): BrowserWindow {
     return { action: 'deny' }
   })
 
+  const devUrl = devRendererUrl()
+  const rendererFile = join(__dirname, '../renderer/index.html')
+  const matches = trustConsoleWindow(win, devUrl ?? pathToFileURL(rendererFile).href)
+  const guard = (event: { url: string; isMainFrame: boolean; preventDefault(): void }): void => {
+    if (!event.isMainFrame || !matches(event.url)) event.preventDefault()
+  }
+  win.webContents.on('will-frame-navigate', guard)
+  win.webContents.on('will-redirect', guard)
   wireWindowState(win)
 
-  if (RENDERER_URL) {
-    win.loadURL(RENDERER_URL)
+  if (devUrl) {
+    win.loadURL(devUrl)
   } else {
-    win.loadFile(join(__dirname, '../renderer/index.html'), { query: { theme } })
+    win.loadFile(rendererFile, { query: { theme } })
   }
 
   return win

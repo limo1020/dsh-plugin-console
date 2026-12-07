@@ -315,28 +315,6 @@ function spawnProcess(cmd: string, args: string[], opts: RunOpts): RunHandle {
   return entry.handle
 }
 
-/* ------------------------------------------------------------------ *
- * 对外 API
- * ------------------------------------------------------------------ */
-
-/** 用 DSH 自带 node 跑一个脚本（入口文件必须是绝对路径） */
-export function runNode(args: string[], opts: RunOpts): RunHandle {
-  const nodePath = safeNodePath()
-  if (!nodePath) {
-    return missingRuntime(runtimeMissingLines('node'), opts)
-  }
-  return spawnProcess(nodePath, args, opts)
-}
-
-/** 找 pnpm 入口：优先 DSH 随包，其次插件台自带。没有就返回 null */
-export function getPnpmEntry(): string | null {
-  try {
-    const rt = env.getRunnableRuntime()
-    return rt.pnpmPath || null
-  } catch {
-    return null
-  }
-}
 
 /**
  * 用可用的 node 跑 pnpm.cjs；默认带 --reporter=append-only（调用方已有 --reporter 时不重复加）。
@@ -391,11 +369,6 @@ export function getHandles(opId: string): RunHandle[] {
   return out
 }
 
-/** 按 opId 取第一个运行中的句柄（兼容单命令场景） */
-export function getHandle(opId: string): RunHandle | null {
-  const all = getHandles(opId)
-  return all.length > 0 ? all[0] : null
-}
 
 /** 直接按 opId 取消（该操作下所有在跑的进程），返回是否真的命中了 */
 export function killOp(opId: string): boolean {
@@ -413,15 +386,6 @@ export function killOp(opId: string): boolean {
   return hit
 }
 
-/** 当前在跑的操作 id（去重） */
-export function runningOpIds(): string[] {
-  const seen = new Set<string>()
-  for (const key of handles.keys()) {
-    const idx = key.lastIndexOf('##')
-    seen.add(idx > 0 ? key.slice(0, idx) : key)
-  }
-  return Array.from(seen)
-}
 
 /** 进程被外部强杀（Electron 退出）时统一清场 */
 export function killAll(): void {
@@ -444,13 +408,7 @@ export function killAll(): void {
  * 内部小工具
  * ------------------------------------------------------------------ */
 
-function safeNodePath(): string | null {
-  try {
-    return env.getNodePath() || null
-  } catch {
-    return null
-  }
-}
+
 
 /** runPnpm 的默认 env：buildChildEnv() + PROFILE_DIR */
 function childEnv(opts: RunOpts): NodeJS.ProcessEnv {

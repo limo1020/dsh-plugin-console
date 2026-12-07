@@ -1,13 +1,10 @@
-import { useLayoutEffect, useRef, useState } from 'react'
-import { Activity, ArrowUpCircle, Layers3, PackagePlus, PanelLeftClose, PanelLeftOpen, Settings2, Type } from 'lucide-react'
+import { Activity, ArrowUpCircle, Columns2, Layers3, PackagePlus, PanelLeftClose, PanelLeftOpen, Settings2, Type } from 'lucide-react'
 import { api } from '../api'
 import { useConsole } from '../lib/store'
 
 export function SidebarShell() {
   const { state, actions, counts, settings } = useConsole()
   const collapsed = settings.sidebarExpanded === false
-  const navigation = useRef<HTMLElement>(null)
-  const [indicator, setIndicator] = useState<{ top: number; height: number }>()
   const active = state.view === 'plugins' ? state.filter === 'updatable' ? 'updates' : 'plugins' : state.view
   const items = [
     { key: 'plugins', label: '插件库', icon: Layers3, go: () => {
@@ -19,18 +16,10 @@ export function SidebarShell() {
       actions.setView('plugins')
     } },
     { key: 'install', label: '安装插件', icon: PackagePlus, go: () => actions.setView('install') },
+    { key: 'compare', label: '配置对比', icon: Columns2, go: () => actions.setView('compare') },
     { key: 'logs', label: '运行日志', icon: Activity, go: () => actions.setView('logs') },
     { key: 'fonts', label: '字体', icon: Type, go: () => actions.setView('fonts') }
   ]
-
-  useLayoutEffect(() => {
-    const nav = navigation.current
-    const item = nav?.querySelector<HTMLButtonElement>('[aria-current="page"]')
-    if (nav && item) setIndicator({
-      top: item.getBoundingClientRect().top - nav.getBoundingClientRect().top,
-      height: item.offsetHeight
-    })
-  }, [active, collapsed])
 
   const toggleSidebar = async () => {
     try {
@@ -42,12 +31,8 @@ export function SidebarShell() {
 
   return (
     <aside className={`sb${collapsed ? ' sb--collapsed' : ''}`} aria-label="侧边栏">
-      <nav className="sb__nav" ref={navigation} aria-label="工作区">
+      <nav className="sb__nav" aria-label="工作区">
         <div className="sb__caption">工作区</div>
-        {indicator ? <span className="sb__indicator" aria-hidden="true" style={{
-          transform: `translateY(${indicator.top}px)`,
-          height: indicator.height
-        }} /> : null}
         {items.map(({ key, label, icon: Icon, count, go }, index) => (
           <div className="sb__entry" key={key}>
             {index === 3 ? <div className="sb__caption sb__caption--tools">工具</div> : null}

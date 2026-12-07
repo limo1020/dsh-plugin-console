@@ -132,10 +132,6 @@ function remember(key: string, value: PluginIconResult): void {
   }
 }
 
-/** 清空图标缓存（给「刷新」按钮用） */
-export function clearIconCache(): void {
-  cache.clear()
-}
 
 /* ------------------------------------------------------------------ *
  * 小工具

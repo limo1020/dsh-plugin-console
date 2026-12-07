@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ActivityEntry, ActivityLevel, ActivitySource } from '../shared/types'
+import { isStoredActivityEntry } from './activity-entry'
 
 const MAX_ENTRIES = 2000
 const MAX_BYTES = 4 * 1024 * 1024
@@ -34,8 +35,8 @@ function loadHistory(): ActivityEntry[] {
     fileBytes = Buffer.byteLength(text)
     for (const line of text.trim().split('\n').slice(-MAX_ENTRIES)) {
       try {
-        const entry = JSON.parse(line) as ActivityEntry
-        if (typeof entry.id === 'string' && typeof entry.message === 'string') history.push(entry)
+        const entry: unknown = JSON.parse(line)
+        if (isStoredActivityEntry(entry)) history.push(entry)
       } catch {
         // A partial last line can remain after an unexpected exit.
       }

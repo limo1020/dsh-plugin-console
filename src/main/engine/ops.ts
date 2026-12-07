@@ -9,7 +9,7 @@
  *   四、每个分支都必须给出 changes[]，UI 靠它渲染 diff。
  */
 
-import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, unlinkSync } from 'node:fs'
+import { existsSync, lstatSync, readlinkSync, realpathSync, unlinkSync } from 'node:fs'
 import path from 'node:path'
 
 import type {
@@ -23,6 +23,7 @@ import type {
   OpResult,
   ParsedSpec,
   PluginRecord,
+  PluginUpdateOutcome,
   RegistryPackument
 } from '../../shared/types'
 
@@ -37,9 +38,14 @@ import * as dshpm from './dshpm'
 import * as profileYaml from './profileYaml'
 import * as updates from './updates'
 import * as manifest from './manifest'
-import { compareVersions } from './updates'
+import { exactVersion, isBuildWarning, npmPreviewVersion, targetSatisfied, toSnapshot } from './operation-result'
+import { runPluginUpdate } from './plugin-update'
+import { readUpdateHolds, setUpdateHold } from './update-holds'
+import { executeRollback, readRollbackPoints, rollbackPoint, saveRollbackPoints } from './plugin-rollback'
+import { uninstallOrder } from './uninstall-order'
 import { latestGitTag } from './remote'
 import { ensureHealthy } from './nethealth'
+import { safeLogText } from '../activity'
 import { addBundle, backupProfilePkg, bundleIndexOf, getBundles, hasDependency, readProfilePkg, removeBundle, setBundles } from './bundles'
 
 /* ------------------------------------------------------------------ *
@@ -69,28 +75,23 @@ interface Ctx {
 /** 官方内置包前缀：随 runtime 发布，不允许卸载 */
 const OFFICIAL_PREFIX = '@deepseek-ai/'
 
-/** 正在跑的操作（供 activeOps / cancelOp） */
-const active = new Map<string, OpHooks | undefined>()
+/** 正在跑的操作（供 cancelOp） */
+const active = new Map<string, AbortController>()
 const writingProfiles = new Set<string>()
 const cancelled = new Set<string>()
 
 let opSeq = 0
 
-/* ------------------------------------------------------------------ *
- * 对外：activeOps / cancelOp
- * ------------------------------------------------------------------ */
 
-export function activeOps(): string[] {
-  return Array.from(active.keys())
-}
-
-/** 取消一个正在跑的操作：自建通道杀子进程，官方通道中止 AbortSignal。 */
+/** Latch cancellation immediately, including before a subprocess exists. */
 export function cancelOp(opId: string): boolean {
-  if (!opId) return false
-  const killed = pnpm.killOp(opId)
-  const aborted = dshpm.abortOfficial(opId)
-  if (killed || aborted) cancelled.add(opId)
-  return killed || aborted
+  const controller = active.get(opId)
+  if (!controller) return false
+  cancelled.add(opId)
+  controller.abort(new Error('操作已取消'))
+  pnpm.killOp(opId)
+  dshpm.abortOfficial(opId)
+  return true
 }
 
 /* ------------------------------------------------------------------ *
@@ -104,7 +105,9 @@ function newOpId(hooks?: OpHooks): string {
 }
 
 function emit(ctx: Ctx, hooks: OpHooks | undefined, channel: OpLogLine['channel'], text: string): void {
-  const clean = text == null ? '' : String(text)
+  const clean = safeLogText(text == null ? '' : String(text)).slice(0, 2000)
+  if (ctx.lines.length >= 1000) ctx.lines.splice(0, 100)
+  ctx.lines.push(clean)
   try {
     hooks?.onLog?.({ opId: ctx.opId, at: Date.now(), channel, text: clean })
   } catch {
@@ -113,12 +116,10 @@ function emit(ctx: Ctx, hooks: OpHooks | undefined, channel: OpLogLine['channel'
 }
 
 function logSystem(ctx: Ctx, hooks: OpHooks | undefined, text: string): void {
-  ctx.lines.push(text)
   emit(ctx, hooks, 'system', text)
 }
 
 function logStd(ctx: Ctx, hooks: OpHooks | undefined, text: string, channel: 'stdout' | 'stderr'): void {
-  ctx.lines.push(text)
   emit(ctx, hooks, channel, text)
   if (ctx.progress?.phase !== 'installing' || Date.now() - ctx.lastProgressAt < 150) return
   const counts: NonNullable<OpProgress['counts']> = {}
@@ -162,6 +163,7 @@ interface FinishOpts {
   restartRequired?: boolean
   /** 部分成功（见 OpResult.partial）：界面按「部分完成」报，不当整片红 */
   partial?: boolean
+  updateOutcomes?: PluginUpdateOutcome[]
 }
 
 function finish(ctx: Ctx, _hooks: OpHooks | undefined, opts: FinishOpts): OpResult {
@@ -177,6 +179,7 @@ function finish(ctx: Ctx, _hooks: OpHooks | undefined, opts: FinishOpts): OpResu
     message: opts.message,
     restartRequired: opts.restartRequired === true,
     ...(opts.partial === true ? { partial: true } : {}),
+    ...(opts.updateOutcomes ? { updateOutcomes: opts.updateOutcomes } : {}),
     log: ctx.lines.join('\n')
   }
 }
@@ -249,11 +252,15 @@ function chunkToLines(onLine: (line: string, channel: 'stdout' | 'stderr') => vo
  * 性给了 bundles 调和、兼容性门禁、快照回滚、诊断日志和跨进程写锁。官方模块
  * 不在（换了安装路径 / 版本对不上）时退化到自建 pnpm，行为等价但少了那四样。
  */
-async function runPnpmOp(ctx: Ctx, hooks: OpHooks | undefined, args: string[], timeoutMs?: number): Promise<RunOutcome> {
+async function runPnpmOp(ctx: Ctx, hooks: OpHooks | undefined, args: string[], timeoutMs?: number, requireOfficial = false): Promise<RunOutcome> {
   progressPhase(ctx, hooks, 'installing')
-  const argv = pnpmArgv(args)
+  // Rollback must stay an exact single-package operation, even with extra pnpm flags configured.
+  const argv = requireOfficial ? args : pnpmArgv(args)
   const health = await ensureHealthy(`pnpm ${args[0]}`, args[0] !== 'remove')
   const proxy = health.mode === 'direct-fallback' ? null : health.configuredProxy
+  if (cancelled.has(ctx.opId)) {
+    return { code: null, log: '操作已取消', timedOut: false, official: false, logPath: null, incompatible: [] }
+  }
   logSystem(ctx, hooks, `网络路由：${proxy ? '代理' : health.mode === 'direct-fallback' ? '回退直连' : '直连'}`)
   const installRoot = (() => {
     try {
@@ -267,10 +274,15 @@ async function runPnpmOp(ctx: Ctx, hooks: OpHooks | undefined, args: string[], t
     try {
       return await runViaOfficial(ctx, hooks, argv, installRoot, proxy, timeoutMs)
     } catch (error) {
-      if (!(error instanceof dshpm.OfficialUnavailableError)) throw error
+      if (requireOfficial || !(error instanceof dshpm.OfficialUnavailableError)) throw error
       logSystem(ctx, hooks, `官方通道不可用（${error.message}），改用自带 pnpm`)
     }
   }
+
+  if (cancelled.has(ctx.opId)) {
+    return { code: null, log: '操作已取消', timedOut: false, official: false, logPath: null, incompatible: [] }
+  }
+  if (requireOfficial) throw new Error('此操作需要 DSH 官方安装通道，未修改配置。')
 
   const handle = pnpm.runPnpm(argv, {
     cwd: ctx.profileDir,
@@ -283,100 +295,6 @@ async function runPnpmOp(ctx: Ctx, hooks: OpHooks | undefined, args: string[], t
   const res = await handle.done
   const timedOut = /\[超时，已终止\]/.test(res.log)
   return { code: res.code, log: res.log, timedOut, official: false, logPath: null, incompatible: [] }
-}
-
-/**
- * runPnpmAddish —— 给「会触发安装的 pnpm 子命令」加一层自愈重试。
- *
- * 只处理三种「环境政策性」失败，都是 pnpm 11 默认替用户把关导致的，
- * 不是用户输入错了：
- *   1. ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED
- *      → 往 <profile>/pnpm-workspace.yaml 的 allowBuilds 写精确 key 后重试。
- *      GitHub 装的插件大多有 prepare/build 脚本，不放行就等于装不上，
- *      而那条 key 带完整 tarball URL，用户没法自己猜。
- *   2. ERR_PNPM_MINIMUM_RELEASE_AGE
- *      → 往 minimumReleaseAgeExclude 写 name@version 后重试。
- *   3. ERR_PNPM_IGNORED_BUILDS
- *      → 往 pnpm-workspace.yaml 写 `strictDepBuilds: false` 后重试。
- *      这一条不是「装不上」，而是「装上了却报非零退出」：pnpm 因为树里有依赖带
- *      未经批准的构建脚本，把一次成功的安装以退出码 1 收场。不修就会让用户看到
- *      「一直显示安装失败，但是还是安装上了」。
- *
- * 每种最多修一次、整体最多重试两轮，避免和 pnpm 来回打乒乓。
- */
-async function runPnpmAddish(
-  ctx: Ctx,
-  hooks: OpHooks | undefined,
-  args: string[],
-  timeoutMs?: number
-): Promise<RunOutcome> {
-  let run = await runPnpmOp(ctx, hooks, args, timeoutMs)
-  const tried = new Set<string>()
-
-  for (let round = 0; round < 2 && run.code !== 0 && !cancelled.has(ctx.opId); round += 1) {
-    const gitKeys = profileYaml.parseGitPrepareKeys(run.log)
-    if (gitKeys.length > 0 && !tried.has('allowBuilds')) {
-      tried.add('allowBuilds')
-      const fix = profileYaml.ensureAllowBuilds(ctx.profileDir, gitKeys)
-      if (fix.ok && fix.added.length > 0) {
-        logSystem(
-          ctx,
-          hooks,
-          `pnpm 拦下了 git 包的构建脚本，已写入 ${fix.path} 的 allowBuilds：${fix.added.join('、')}${fix.backup ? `（原文件已备份 → ${fix.backup}）` : ''}，重试一次`
-        )
-        run = await runPnpmOp(ctx, hooks, args, timeoutMs)
-        continue
-      }
-      logSystem(ctx, hooks, fix.ok ? 'allowBuilds 里已经有这条 key 了，重试没有意义' : `写 allowBuilds 失败：${fix.error ?? '未知原因'}`)
-    }
-
-    const ageKeys = profileYaml.parseMinimumReleaseAgeKeys(run.log)
-    if (ageKeys.length > 0 && !tried.has('minimumReleaseAgeExclude')) {
-      tried.add('minimumReleaseAgeExclude')
-      const fix = profileYaml.ensureReleaseAgeExclude(ctx.profileDir, ageKeys)
-      if (fix.ok && fix.added.length > 0) {
-        logSystem(
-          ctx,
-          hooks,
-          `pnpm 的新版本冷却策略拦下了 ${fix.added.join('、')}，已写入 minimumReleaseAgeExclude，重试一次`
-        )
-        run = await runPnpmOp(ctx, hooks, args, timeoutMs)
-        continue
-      }
-    }
-
-    /*
-     * 3. ERR_PNPM_IGNORED_BUILDS —— pnpm 拒绝执行某些依赖的构建脚本，于是把退出码
-     *    置成 1，但**包已经装好了**。不修的话：①包明明装上了却被报成失败
-     *    ②树里只要沾上这类依赖，之后每一次安装都会这样 —— 用户看到的就是
-     *    「一直显示安装失败，但是还是安装上了」。
-     *    我们只关掉「把提示升级成错误」这个门禁（strictDepBuilds: false），
-     *    构建脚本依然不会被执行。
-     */
-    const ignoredBuilds = profileYaml.parseIgnoredBuilds(run.log)
-    if (ignoredBuilds.length > 0 && !tried.has('strictDepBuilds')) {
-      tried.add('strictDepBuilds')
-      const fix = profileYaml.ensureStrictDepBuildsOff(ctx.profileDir)
-      if (fix.ok && fix.added.length > 0) {
-        logSystem(
-          ctx,
-          hooks,
-          `pnpm 因为「${ignoredBuilds.slice(0, 6).join('、')}${ignoredBuilds.length > 6 ? ` 等 ${ignoredBuilds.length} 个` : ''}」带构建脚本没被批准而退出非零（包其实装上了）。已在 ${fix.path} 写入 strictDepBuilds: false，关掉这个门禁（构建脚本仍然不会被执行），重试一次`
-        )
-        run = await runPnpmOp(ctx, hooks, args, timeoutMs)
-        continue
-      }
-      logSystem(
-        ctx,
-        hooks,
-        fix.ok ? 'strictDepBuilds 已经是 false 了，重试没有意义' : `写 strictDepBuilds 失败：${fix.error ?? '未知原因'}`
-      )
-    }
-
-    break
-  }
-
-  return run
 }
 
 async function runViaOfficial(
@@ -423,22 +341,12 @@ async function runViaOfficial(
 
   let result: dshpm.OfficialRunResult
   try {
-    // 官方在 desktop profile 上也会自己套 withFileLock，但那是 CLI 的行为；
-    // 库调用这一层没有，所以由我们补上，避免和正在跑的 DSH Desktop 抢写。
-    result = await dshpm.withOfficialLock(
-      installRoot,
-      path.join(ctx.profileDir, 'package.json'),
-      work,
-      { waitMs: 120_000 }
-    )
+    result = await work()
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    const aborted = /abort|cancel|取消/i.test(message)
-    if (aborted) {
-      logStd(ctx, hooks, message, 'stderr')
-      return { code: null, log: message, timedOut: false, official: true, logPath: null, incompatible: [] }
-    }
-    throw error
+    if (!/abort|cancel|取消/i.test(message)) throw error
+    logStd(ctx, hooks, message, 'stderr')
+    return { code: null, log: message, timedOut: false, official: true, logPath: null, incompatible: [] }
   }
 
   if (result.incompatible.length > 0) {
@@ -522,16 +430,6 @@ function reportBundleDiff(
   return { added, removed }
 }
 
-/* ------------------------------------------------------------------ *
- * 工具：错误摘要 / 快照 diff
- * ------------------------------------------------------------------ */
-
-function tailLog(log: string, n: number): string {
-  const lines = String(log ?? '')
-    .split(/\r?\n/)
-    .filter((l) => l.trim() !== '')
-  return lines.slice(Math.max(0, lines.length - n)).join(' / ')
-}
 
 function isErrorLine(line: string): boolean {
   return (
@@ -585,6 +483,9 @@ function explainPnpmError(log: string): string | null {
     }
     return '这个版本不存在（可能已被撤销，或者名字对但版本号写错了）。'
   }
+  if (/ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED|ERR_PNPM_GIT_DEP_PREPARE/.test(s)) {
+    return '依赖的构建脚本未获批准。插件台保留原有防护，请核对来源后使用宿主支持的审批流程。'
+  }
   if (/ERR_PNPM_MINIMUM_RELEASE_AGE/.test(s)) {
     return 'pnpm 的供应链冷却策略拦下了这个刚发布的版本，稍后再试或改用稍旧的版本。'
   }
@@ -612,15 +513,7 @@ function explainPnpmError(log: string): string | null {
     return '这个包要求的 Node 版本和 DSH 自带的对不上。'
   }
   if (/ERR_PNPM_UNKNOWN/.test(s) || /UNKNOWN: unknown error, open/i.test(s)) {
-    // 实机确认（Master 的新电脑）：git 包解压到 pnpm 临时目录时，某个文件名敏感
-    // （如 unauth-exploit.md）被 Defender 实时防护锁住写入 → UNKNOWN: unknown error, open。
-    // tarball 本身是干净的（逐文件核对过：无 symlink、无非法文件名）。
-    return (
-      '安装到一半被 Windows 安全中心（Defender）挡住了 —— 包里有文件名敏感的文件，' +
-      '写入时被实时防护锁住。两个解法：① 暂时关掉实时防护（Windows 安全中心 → 病毒和威胁防护 → ' +
-      '实时防护），装完再开；② 把 pnpm 的存储目录加进排除项（通常在 C:\\Users\\<你>\\AppData\\Local\\pnpm）。' +
-      '改完再点一次安装。'
-    )
+    return '写文件时遇到未知错误。先查看 Windows 安全中心的保护历史记录和目录权限，不要关闭防护。'
   }
   if (/ENOSPC/.test(s)) {
     return '磁盘满了。'
@@ -655,16 +548,8 @@ function errorSummary(log: string): string {
   const detail = hits.length > 0 ? hits.slice(0, 3).join('\n') : lines.slice(-4).join('\n')
   /* 有中文解释时，解释放前面、原文压缩成最多 3 行附在后面 ——
    * 用户先看懂发生了什么，需要细究时再往下看原文。 */
-  if (explained) return detail ? `${explained}\n\n原始报错：${detail}` : explained
-  return detail
-}
-
-function toSnapshot(records: PluginRecord[]): Map<string, string | null> {
-  const map = new Map<string, string | null>()
-  for (const r of records) {
-    if (r.installed) map.set(r.name, r.version)
-  }
-  return map
+  if (explained) return safeLogText(detail ? `${explained}\n\n原始报错：${detail}` : explained)
+  return safeLogText(detail)
 }
 
 async function safeList(profile: string, ctx: Ctx, hooks?: OpHooks): Promise<PluginRecord[]> {
@@ -744,10 +629,13 @@ export async function installPreview(profile: string, input: string): Promise<In
   let resolvedVersion: string | null = null
   let resolvedDescription: string | null = null
   let repoFullName: string | null = null
-  let isDshPlugin = false
+  let isDshPlugin: boolean | null = null
 
   /* npm：问 registry */
   if (parsed.kind === 'npm' && parsed.packageName) {
+    const requested = parsed.normalized?.startsWith(parsed.packageName + '@')
+      ? parsed.normalized.slice(parsed.packageName.length + 1) : ''
+    resolvedVersion = npmPreviewVersion(requested, null, {})
     try {
       const info = (await net.registryPackument(parsed.packageName)) as RegistryPackument
       if (info && info.notFound) {
@@ -756,17 +644,19 @@ export async function installPreview(profile: string, input: string): Promise<In
         warnings.push(`查询 registry 失败：${info.error}`)
       } else if (info) {
         resolvedName = info.name || parsed.packageName
-        resolvedVersion = info.latest ?? null
+        resolvedVersion = npmPreviewVersion(requested, info.latest, info.distTags)
         resolvedDescription = info.description ?? null
-        if (info.deprecated) warnings.push(`这个包已被标记为废弃：${info.deprecated}`)
+        const isLatest = resolvedVersion !== null && resolvedVersion === info.latest
+        if (isLatest && info.deprecated) warnings.push(`这个版本已被标记为废弃：${info.deprecated}`)
+        if (!resolvedVersion && requested) warnings.push(`请求的版本范围或标签是 ${requested}，由 pnpm 解析。`)
         if (resolvedName && resolvedName !== parsed.packageName) {
           warnings.push(`注意：包名被 registry 归一化为 ${resolvedName}`)
         }
-        const bundleFlag = net.packumentBundleFlag(parsed.packageName)
-        if (bundleFlag === true) {
-          isDshPlugin = true
-        } else if (bundleFlag === false) {
-          warnings.push('这个包的最新版本没有声明 dsh.bundle.patch —— 装了是普通依赖，不会进加载列表')
+        if (isLatest) {
+          isDshPlugin = net.packumentBundleFlag(parsed.packageName)
+          if (isDshPlugin === false) {
+            warnings.push('这个版本没有声明 dsh.bundle.patch，安装后不会自动进加载列表。')
+          }
         }
       } else {
         warnings.push('registry 没有返回可用元数据，安装时会以 pnpm 的结果为准')
@@ -988,7 +878,8 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
 
   const post = (result: OpResult): OpResult => ({ ...result, opId, kind, profile, startedAt })
 
-  active.set(opId, hooks)
+  const controller = new AbortController()
+  active.set(opId, controller)
   let writeKey: string | undefined
   try {
     progressPhase(ctx, hooks, 'preparing', req.targets?.length)
@@ -1003,7 +894,9 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
     if (!profileDir || !existsSync(profileDir)) {
       return post(fail(ctx, hooks, `profile 目录不存在：${profileDir || profile}`))
     }
-    const key = process.platform === 'win32' ? profileDir.toLowerCase() : profileDir
+    const realProfileDir = realpathSync(profileDir)
+    const key = process.platform === 'win32' ? realProfileDir.toLowerCase() : realProfileDir
+    ctx.profileDir = realProfileDir
     if (writingProfiles.has(key)) return post(fail(ctx, hooks, '此 profile 正在处理另一项操作'))
     writeKey = key
     writingProfiles.add(key)
@@ -1028,6 +921,7 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
       'uninstall',
       'update',
       'update-all',
+      'rollback',
       'repair',
       'install-manifest'
     ]
@@ -1061,30 +955,87 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
       }
     }
 
-    /* ---------- 分派 ---------- */
-    switch (kind) {
-      case 'install':
-        return post(await opInstall(ctx, hooks, req))
-      case 'uninstall':
-        return post(await opUninstall(ctx, hooks, req))
-      case 'update':
-        return post(await opUpdate(ctx, hooks, req, false))
-      case 'update-all':
-        return post(await opUpdate(ctx, hooks, req, true))
-      case 'enable':
-        return post(await opToggle(ctx, hooks, req, true))
-      case 'disable':
-        return post(await opToggle(ctx, hooks, req, false))
-      case 'repair':
-        return post(await opRepair(ctx, hooks))
-      case 'install-manifest':
-        return post(await opInstallManifest(ctx, hooks, req))
-      default:
-        return post(fail(ctx, hooks, `不认识的操作类型：${String(kind)}`))
-    }
+    // 持锁覆盖 pnpm 和之后的配置同步；同一操作不嵌套获取同一把锁。
+    return await dshpm.withOfficialLock(env.getInstallRoot(), path.join(ctx.profileDir, 'package.json'), async () => {
+      if (cancelled.has(ctx.opId)) return post(fail(ctx, hooks, '操作已取消，未修改配置'))
+      switch (kind) {
+        case 'install':
+          return post(await opInstall(ctx, hooks, req))
+        case 'uninstall':
+          return post(await opUninstall(ctx, hooks, req))
+        case 'update':
+        case 'update-all':
+          return post(await runPluginUpdate(req, kind === 'update-all', {
+            list: (fresh) => {
+              if (fresh) ctx.cached = null
+              return safeList(ctx.profile, ctx, hooks)
+            },
+            installedOnDisk: (name) => installedOnDisk(ctx.profileDir, name),
+            prepare: () => {
+              const backup = backupProfilePkg(ctx.profileDir)
+              logSystem(ctx, hooks, backup ? `已备份 package.json → ${backup}` : 'package.json 不存在，跳过备份')
+              ensurePnpmBaseline(ctx, hooks)
+            },
+            bundles: () => bundlesSnapshot(ctx.profileDir),
+            reportBundleDiff: (before, after) => reportBundleDiff(ctx, hooks, before, after),
+            checkUpdates: (names) => updates.checkUpdates(ctx.profile, names),
+            latestGitTag,
+            run: (args) => runPnpmOp(ctx, hooks, args),
+            isCancelled: () => cancelled.has(ctx.opId),
+            addChange: (change) => addChange(ctx, change),
+            log: (text) => logSystem(ctx, hooks, text),
+            progress: (phase, packages) => progressPhase(ctx, hooks, phase, packages),
+            describeError: errorSummary,
+            held: kind === 'update-all' ? readUpdateHolds(ctx.profileDir) : undefined,
+            remember: (updates, bundles) => {
+              const points = updates.flatMap(({ before, after }) => {
+                const point = rollbackPoint(before, after, bundles)
+                return point ? [point] : []
+              })
+              if (!points.length) return
+              try {
+                const names = new Set(points.map((p) => p.name))
+                const previous = readRollbackPoints(ctx.profileDir).filter((p) => !names.has(p.name))
+                saveRollbackPoints(ctx.profileDir, [...points, ...previous])
+              } catch (error) {
+                logSystem(ctx, hooks, `更新已核实，但未能保存回退点：${error instanceof Error ? error.message : String(error)}`)
+              }
+            },
+            sanitize: safeLogText,
+            fail: (message) => fail(ctx, hooks, message),
+            finish: (result) => finish(ctx, hooks, result)
+          }))
+        case 'rollback':
+          return post(await opRollback(ctx, hooks, req))
+        case 'hold-update':
+        case 'unhold-update': {
+          const name = req.targets?.[0]
+          const held = kind === 'hold-update'
+          const item = name ? findRecord(await safeList(ctx.profile, ctx, hooks), name) : null
+          if (!name || req.targets?.length !== 1 || !item ||
+              (held && (!item.installed || item.builtin || item.sourceKind === 'link' || item.sourceKind === 'workspace'))) {
+            return post(fail(ctx, hooks, '这个插件不能修改批量更新锁定'))
+          }
+          setUpdateHold(ctx.profileDir, name, held)
+          return post(finish(ctx, hooks, {
+            ok: true, code: 0, message: `${held ? '已锁定批量更新' : '已解除批量更新锁定'}：${name}`, restartRequired: false
+          }))
+        }
+        case 'enable':
+          return post(await opToggle(ctx, hooks, req, true))
+        case 'disable':
+          return post(await opToggle(ctx, hooks, req, false))
+        case 'repair':
+          return post(await opRepair(ctx, hooks))
+        case 'install-manifest':
+          return post(await opInstallManifest(ctx, hooks, req))
+        default:
+          return post(fail(ctx, hooks, `不认识的操作类型：${String(kind)}`))
+      }
+    }, { waitMs: 120_000, signal: controller.signal, required: kind === 'rollback' })
   } catch (err) {
     /* 兜底：任何漏网异常都在这里变成 ok:false */
-    const message = err instanceof Error ? err.message : String(err)
+    const message = safeLogText(err instanceof Error ? err.message : String(err))
     ctx.failed = true
     logSystem(ctx, hooks, `操作异常终止：${message}`)
     return post(finish(ctx, hooks, { ok: false, code: -1, message, restartRequired: false }))
@@ -1093,6 +1044,56 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
     active.delete(opId)
     cancelled.delete(opId)
   }
+}
+
+async function opRollback(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest): Promise<OpResult> {
+  const points = readRollbackPoints(ctx.profileDir)
+  const point = req.targets?.length === 1
+    ? points.find((p) => p.name === req.targets?.[0] && p.id === req.rollbackId)
+    : undefined
+  if (!point || point.name.startsWith(OFFICIAL_PREFIX)) return fail(ctx, hooks, '找不到有效的单插件回退点')
+  let latest: PluginRecord[] = await safeList(ctx.profile, ctx, hooks)
+  const after = await executeRollback(point, {
+    readState: () => ({
+      target: latest.find((p) => p.name === point.name),
+      bundles: getBundles(ctx.profileDir),
+      dependencies: readProfilePkg(ctx.profileDir)?.dependencies ?? {},
+      versions: toSnapshot(latest)
+    }),
+    backup: () => Boolean(backupProfilePkg(ctx.profileDir)),
+    install: async (version) => {
+      try {
+        const run = await runPnpmOp(ctx, hooks, ['add', version, '--save-exact'], undefined, true)
+        const stopped = cancelled.has(ctx.opId)
+        return {
+          ok: run.code === 0 && !stopped && !run.timedOut && run.incompatible.length === 0,
+          detail: stopped ? '操作已取消' : run.timedOut ? '回退超时'
+            : run.incompatible.length ? '旧版本与当前 DSH 不兼容' : run.code !== 0 ? errorSummary(run.log) : undefined
+        }
+      } catch (error) {
+        return { ok: false, detail: safeLogText(error instanceof Error ? error.message : String(error)) }
+      } finally {
+        ctx.cached = null
+        progressPhase(ctx, hooks, 'verifying')
+        latest = await safeList(ctx.profile, ctx, hooks)
+      }
+    },
+    writeBundles: (names) => setBundles(ctx.profileDir, names).ok
+  })
+  if (after.changed) addChange(ctx, { name: point.name, from: point.installedVersion, to: after.actual, action: 'updated' })
+  logSystem(ctx, hooks, after.message)
+  if (after.ok) {
+    try {
+      saveRollbackPoints(ctx.profileDir, points.filter((p) => p.id !== point.id))
+    } catch (error) {
+      logSystem(ctx, hooks, `未能清理已使用的回退点：${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  const changed = after.changed || after.bundlesChanged
+  return finish(ctx, hooks, {
+    ok: after.ok, partial: !after.ok && changed, code: after.ok ? 0 : 1,
+    message: after.message, restartRequired: changed
+  })
 }
 
 /* ------------------------------------------------------------------ *
@@ -1130,7 +1131,9 @@ async function opInstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest): 
   ensurePnpmBaseline(ctx, hooks)
 
   /* 3. before 快照 */
-  const before = toSnapshot(await safeList(ctx.profile, ctx, hooks))
+  const beforeRecords = await safeList(ctx.profile, ctx, hooks)
+  const before = toSnapshot(beforeRecords)
+  const beforeByName = new Map(beforeRecords.map((rec) => [rec.name, rec] as const))
   const bundlesBefore = bundlesSnapshot(ctx.profileDir)
 
   /* 4. 跑 pnpm add（pnpm 自己会写 package.json） */
@@ -1140,45 +1143,41 @@ async function opInstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest): 
    * 所以这里原样交给 pnpm 就对。别再引入一个 version 字段 ——
    * 两处都能表达版本时，迟早出现「界面选 0.3.8、实际装 latest」这种哑火。 */
   logSystem(ctx, hooks, `开始安装：${parsed.normalized}`)
-  const run = await runPnpmAddish(ctx, hooks, ['add', parsed.normalized])
+  const run = await runPnpmOp(ctx, hooks, ['add', parsed.normalized])
   progressPhase(ctx, hooks, 'verifying')
 
-  /* 5. 失败 → 先看磁盘再下结论 */
-  if (run.code !== 0) {
-    /*
-     * 退出码非零 ≠ 没装上。pnpm 11 在树里存在「带构建脚本但没被批准」的依赖时，
-     * 会把一次成功的安装以退出码 1 收场（ERR_PNPM_IGNORED_BUILDS）。判据换成
-     * 磁盘：目标包在 node_modules 里、或者这次冒出了一个新的包，就算成功。
-     */
-    ctx.cached = null
-    const afterFail = toSnapshot(await safeList(ctx.profile, ctx, hooks))
-    const landed =
-      (expected && installedOnDisk(ctx.profileDir, expected).present ? expected : null) ??
-      [...afterFail.keys()].find((n) => !before.has(n)) ??
-      null
-
-    if (landed) {
-      logSystem(
-        ctx,
-        hooks,
-        `安装命令的退出码是 ${String(run.code)}，但 ${landed} 已经在磁盘上了（${installedOnDisk(ctx.profileDir, landed).version ?? '版本未知'}）—— 按实际状态算成功。pnpm 常把「有依赖带构建脚本没被批准」这类提示升级成非零退出，包本身没问题`
-      )
-    } else {
-      const detail = run.timedOut
-        ? '安装超时，已终止'
-        : run.incompatible.length > 0
-          ? `与当前 dsh 运行时不兼容，官方已拒绝安装（profile 未被改动）`
-          : errorSummary(run.log)
-      return fail(ctx, hooks, `安装失败（exit ${String(run.code)}）：${detail}`, run.code)
-    }
-  }
-
-  /* 6. after 快照 + diff */
   ctx.cached = null
-  const after = toSnapshot(await safeList(ctx.profile, ctx, hooks))
-  if (req.expectedName && !after.has(req.expectedName)) {
-    return fail(ctx, hooks, `依赖处理完毕，但未在磁盘找到 ${req.expectedName}。请查看本次日志。`, run.code)
+  const afterRecords = await safeList(ctx.profile, ctx, hooks)
+  const after = toSnapshot(afterRecords)
+  const buildWarning = isBuildWarning(run)
+  const npmVersion = parsed.kind === 'npm' && expected && parsed.normalized.startsWith(`${expected}@`)
+    ? exactVersion(parsed.normalized.slice(expected.length + 1)) : null
+  const candidate = expected
+    ? findRecord(afterRecords, expected)
+    : afterRecords.find((rec) => rec.installed && rec.spec === parsed.normalized)
+      ?? afterRecords.find((rec) => rec.installed && (!before.has(rec.name) || before.get(rec.name) !== rec.version
+        || beforeByName.get(rec.name)?.spec !== rec.spec)) ?? null
+  const stateVerified = candidate && targetSatisfied({
+    present: candidate.installed, before: before.get(candidate.name) ?? null, after: candidate.version,
+    wanted: npmVersion, commandSucceeded: run.code === 0, buildWarning,
+    changedSource: beforeByName.get(candidate.name)?.spec !== candidate.spec
+  })
+  if (!stateVerified || cancelled.has(ctx.opId) || run.timedOut || run.incompatible.length) {
+    const detail = cancelled.has(ctx.opId) ? '安装已取消'
+      : run.timedOut ? '安装超时，已终止'
+      : run.incompatible.length ? '与当前 DSH 不兼容'
+      : run.code !== 0 ? errorSummary(run.log) || '安装命令未成功'
+      : npmVersion ? `未核实目标版本 ${npmVersion}` : '未核实指定插件已装入当前配置'
+    const previous = candidate ? beforeByName.get(candidate.name) : null
+    if (candidate?.installed && (!previous?.installed || previous.version !== candidate.version || previous.spec !== candidate.spec)) {
+      addChange(ctx, { name: candidate.name, from: previous?.version ?? null, to: candidate.version,
+        action: previous?.installed ? 'updated' : 'added' })
+      return finish(ctx, hooks, { ok: false, partial: true, code: run.code || 1,
+        message: `${detail}；磁盘已发生部分改动，请查看当前清单`, restartRequired: true })
+    }
+    return fail(ctx, hooks, detail, run.code)
   }
+  if (buildWarning) logSystem(ctx, hooks, '目标包已落盘，但部分构建步骤未运行；安装策略未被修改。')
   const added: string[] = []
   /** 本来就在、但这回换了版本的（降级 / 换版本都落这里）——摘要文案要能说出「换成了什么」 */
   const swapped: { name: string; from: string | null; to: string | null }[] = []
@@ -1197,6 +1196,7 @@ async function opInstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest): 
 
   /* 7. 加载列表（bundles） */
   let bundled = 0
+  let postError = false
   if (run.official) {
     /*
      * 官方通道已经在 reconcile() 里按「有没有 dsh.bundle.patch」调和过 bundles，
@@ -1230,6 +1230,7 @@ async function opInstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest): 
         })
         logSystem(ctx, hooks, `${name} 已加入加载列表，重启后加载`)
       } else {
+        postError = true
         logSystem(ctx, hooks, `${name} 写入加载列表失败，请检查 profile 权限`)
       }
     }
@@ -1251,7 +1252,8 @@ async function opInstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest): 
       logSystem(ctx, hooks, '已从停用名单移除这些包')
     }
   } catch (err) {
-    logSystem(ctx, hooks, `更新停用名单失败（不影响安装）：${err instanceof Error ? err.message : String(err)}`)
+    postError = true
+    logSystem(ctx, hooks, `更新停用名单失败：${err instanceof Error ? err.message : String(err)}`)
   }
 
   const loadedCount = bundled
@@ -1264,7 +1266,9 @@ async function opInstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest): 
         ? `版本已替换：${swapped.map((s) => `${s.name} ${s.from ?? '?'} → ${s.to ?? '?'}`).join('、')}`
         : '安装命令跑完了，但这个包当前就已经是这个版本，没有变化'
 
-  return finish(ctx, hooks, { ok: true, code: run.code, message, restartRequired: true })
+  return finish(ctx, hooks, { ok: !postError, partial: postError, code: postError ? 1 : 0,
+    message: postError ? `${message}；加载配置未完全保存，见日志` : message,
+    restartRequired: added.length > 0 || swapped.length > 0 || bundled > 0 })
 }
 
 function safeInstalledPkgJson(profileDir: string, name: string): any | null {
@@ -1341,12 +1345,42 @@ async function opUninstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest)
 
   const before = await safeList(ctx.profile, ctx, hooks)
   const bundlesBefore = bundlesSnapshot(ctx.profileDir)
+  const selected = new Set(targets)
+  const neededBy = new Map<string, string[]>()
+  for (const rec of before) {
+    if (!rec.installed) continue
+    const pkg = safeInstalledPkgJson(ctx.profileDir, rec.name)
+    if (!pkg) continue
+    const deps = new Set([
+      ...Object.keys(pkg.dependencies ?? {}),
+      ...Object.keys(pkg.optionalDependencies ?? {}),
+      ...Object.keys(pkg.peerDependencies ?? {}).filter((name) => pkg.peerDependenciesMeta?.[name]?.optional !== true)
+    ])
+    for (const dep of deps) {
+      if (dep === rec.name || !selected.has(dep)) continue
+      const users = neededBy.get(dep)
+      if (users) users.push(rec.name)
+      else neededBy.set(dep, [rec.name])
+    }
+  }
+  const removed = new Set<string>()
   let failedCount = 0
   let removedCount = 0
+  let stateError = false
   let sawOfficial = false
 
-  /* 串行跑：任何一个失败都继续跑其余的 */
-  for (const name of targets) {
+  for (const name of uninstallOrder(targets, neededBy)) {
+    if (cancelled.has(ctx.opId)) {
+      failedCount++
+      logSystem(ctx, hooks, `卸载已取消，未处理 ${name}`)
+      continue
+    }
+    const users = (neededBy.get(name) ?? []).filter((dependent) => !removed.has(dependent))
+    if (users.length) {
+      failedCount++
+      logSystem(ctx, hooks, `未卸载 ${name}：仍被 ${users.slice(0, 5).join('、')} 依赖`)
+      continue
+    }
     if (name.startsWith(OFFICIAL_PREFIX)) {
       logSystem(ctx, hooks, `官方内置包不允许卸载，已跳过：${name}`)
       continue
@@ -1382,6 +1416,7 @@ async function opUninstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest)
       addChange(ctx, { name, from: null, to: null, action: 'unbundled' })
     }
     removedCount += 1
+    removed.add(name)
     const record = findRecord(before, name)
     addChange(ctx, { name, from: record?.version ?? null, to: null, action: 'removed' })
 
@@ -1401,7 +1436,8 @@ async function opUninstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest)
         state.writeConsoleState(ctx.profileDir, { disabled, updatedAt: Date.now() })
       }
     } catch (err) {
-      logSystem(ctx, hooks, `清理停用名单失败（不影响卸载）：${err instanceof Error ? err.message : String(err)}`)
+      stateError = true
+      logSystem(ctx, hooks, `清理停用名单失败：${err instanceof Error ? err.message : String(err)}`)
     }
   }
 
@@ -1409,328 +1445,16 @@ async function opUninstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest)
 
   ctx.cached = null
 
-  const ok = failedCount === 0
+  const ok = failedCount === 0 && !stateError
   const message =
     removedCount === 0 && failedCount === 0
       ? '没有可卸载的包（官方内置包已跳过）'
       : ok
         ? `已卸载 ${removedCount} 个包并同步加载列表`
-        : `卸载完成：成功 ${removedCount} 个，失败 ${failedCount} 个`
+        : `卸载结束：移除 ${removedCount} 个，未完成 ${failedCount} 个（原因见操作日志）`
 
-  return finish(ctx, hooks, { ok, code: ok ? 0 : 1, message, restartRequired: true })
-}
-
-/* ------------------------------------------------------------------ *
- * update / update-all
- * ------------------------------------------------------------------ */
-
-/**
- * 渲染层传来的「包名 → 版本」，只收看起来像版本号 / dist-tag 的值。
- *
- * 为什么要在主进程再校验一次：这个字符串会被拼成 `name@version` 当参数交给 pnpm，
- * 带空格或其它怪字符的东西进来了只会变成一个装不上的 spec（报一个和真实原因无关的错），
- * 还不如当作没给、退回「用清单里的 latestVersion 或者 @latest」那条路。
- */
-function readPinnedVersions(raw: OpRequest['versions']): Map<string, string> {
-  const out = new Map<string, string>()
-  if (!raw || typeof raw !== 'object') return out
-  for (const [name, version] of Object.entries(raw)) {
-    if (typeof name !== 'string' || name.trim() === '') continue
-    if (typeof version !== 'string') continue
-    const value = version.trim()
-    if (!/^[A-Za-z0-9][A-Za-z0-9.+_-]*$/.test(value)) continue
-    out.set(name, value)
-  }
-  return out
-}
-
-/**
- * 渲染层传来的「包名 → 更新时要用的 spec」。
- *
- * 目前只有一种来源：本地 tarball 的包在检查更新时追到了远程 tag，
- * 渲染层手上握着 `github:owner/repo#v1.6.70` 这个确定的坐标，就把它带下来。
- * 校验只做最基本的形状检查 —— 带换行或空格的东西拼进 pnpm 参数一定是乱的。
- */
-function readPinnedSpecs(raw: OpRequest['specs']): Map<string, string> {
-  const out = new Map<string, string>()
-  if (!raw || typeof raw !== 'object') return out
-  for (const [name, spec] of Object.entries(raw)) {
-    if (typeof name !== 'string' || name.trim() === '') continue
-    if (typeof spec !== 'string') continue
-    const value = spec.trim()
-    if (value === '' || /[\s\r\n]/.test(value)) continue
-    out.set(name, value)
-  }
-  return out
-}
-
-async function opUpdate(
-  ctx: Ctx,
-  hooks: OpHooks | undefined,
-  req: OpRequest,
-  all: boolean
-): Promise<OpResult> {
-  const records = await safeList(ctx.profile, ctx, hooks)
-  const before = toSnapshot(records)
-
-  /** 界面「最新版本」那一列写的是什么，就钉什么 */
-  const pinned = readPinnedVersions(req.versions)
-  /** 界面握着的远端 spec（本地 tarball 追到 tag 时才有） */
-  const specPins = readPinnedSpecs(req.specs)
-
-  const explicit = (Array.isArray(req.targets) ? req.targets : []).filter(
-    (t) => typeof t === 'string' && t !== ''
-  )
-
-  /*
-   * 记录池：磁盘清单打底，现场查到的结论覆盖。
-   * 为什么不像以前那样直接拿 records 来判断「谁可更新」：磁盘清单里的 updateAvailable
-   * 是 inventory 写死的 false（那要联网才知道），只会在还没检查过更新时恒为空集，
-   * 于是「更新全部」永远报「没有可更新的插件」——这就是线上那次投诉。
-   */
-  const pool = new Map<string, PluginRecord>()
-  for (const r of records) {
-    if (r && typeof r.name === 'string' && r.name !== '') pool.set(r.name, r)
-  }
-
-  let targets: string[] = []
-  if (explicit.length > 0) {
-    /*
-     * 前端给了名单就永远以它为准，哪怕 all 为真。
-     * 「用户确认了什么就执行什么」是这里唯一的约定：确认弹窗里列了 6 个包、执行 6 个包，
-     * 两个数字必须是同一批名字（以前前端一个目标都不传，主进程自己重算，两边可以完全不同）。
-     */
-    targets = Array.from(new Set(explicit))
-  } else if (all) {
-    /* 没有前端名单时的回退路径：现查一次才拿得到真实的可更新集合。
-     * 这一步要联网、要几秒，先把话说出来，否则日志里会是一段无声的空白。 */
-    logSystem(ctx, hooks, '界面没有指定要更新哪些包，先联网查一次可更新集合…')
-    const checked = await updates.checkUpdates(ctx.profile, undefined)
-    for (const [name, rec] of Object.entries(checked)) {
-      if (rec && typeof rec.name === 'string') pool.set(rec.name, rec)
-    }
-    targets = Array.from(pool.values())
-      .filter(
-        (r) =>
-          r.updateAvailable === true &&
-          r.sourceKind !== 'link' &&
-          r.sourceKind !== 'workspace' &&
-          !r.builtin
-      )
-      .map((r) => r.name)
-      .sort()
-  }
-
-  if (targets.length === 0) {
-    if (all) {
-      /*
-       * 这里只有两种可能：确实没有可更新的，或者界面上的结论已经过期了。
-       * 以前报 ok:true，用户看到「没有可更新的插件」一句绿字，会以为「更新跑过了」；
-       * 那正是这次投诉里最误导人的一点 —— 判不了就别报成功，直接把下一步告进去。
-       */
-      return fail(
-        ctx,
-        hooks,
-        '没有可更新的插件 —— 界面上的可更新列表可能已经过期，重新点一次「检查更新」再试'
-      )
-    }
-    return finish(ctx, hooks, { ok: true, code: 0, message: '没有指定要更新的包', restartRequired: false })
-  }
-  progressPhase(ctx, hooks, 'preparing', targets.length)
-
-  const backup = backupProfilePkg(ctx.profileDir)
-  logSystem(ctx, hooks, backup ? `已备份 package.json → ${backup}` : 'package.json 不存在，跳过备份')
-  ensurePnpmBaseline(ctx, hooks)
-
-  const installArgs: string[] = []
-  const touched: string[] = []
-  /** 界面上写着的「最新版本」，用来钉版本 + 事后核对 */
-  const wanted = new Map<string, string>()
-  const links: string[] = []
-
-  for (const name of targets) {
-    const rec = pool.get(name) ?? null
-    if (!rec) {
-      logSystem(ctx, hooks, `跳过 ${name}：清单里找不到这个包`)
-      continue
-    }
-    if (rec.builtin) {
-      logSystem(ctx, hooks, `跳过 ${name}：官方内置包随 DSH 发布，不能单独更新`)
-      continue
-    }
-    if (rec.sourceKind === 'link' || rec.sourceKind === 'workspace') {
-      links.push(name)
-      continue
-    }
-    /*
-     * npm → 钉到「界面上告诉用户的那个版本」，而不是 `@latest`。
-     *
-     * 三档优先：前端 pin 的版本（用户确认时看到的那一个，最确定）
-     *          > 清单里的 latestVersion
-     *          > 交给 pnpm 自己取 @latest（下面 unknownLatest 那段还会再补一次远端查询来升级它）。
-     *
-     * 原因：pnpm 11 的供应链策略会主动把「刚发布没多久」的版本压回旧版，
-     * 于是 `@latest` 装出来的东西比那一行写的「可更新到 0.79.0」旧一档，
-     * 用户点完更新发现按钮还亮着，体验直接崩。钉到具体版本既确定，
-     * 又能在真被策略拦住时报错命中 ERR_PNPM_MINIMUM_RELEASE_AGE，
-     * 走 runPnpmAddish 里的豁免重试那条路。
-     * git / tarball → 重新解析同一个 spec。
-     */
-    const pin = pinned.get(name) ?? rec.latestVersion ?? null
-    /*
-     * file（本地 tarball）如果追到了远程坐标，用远端 spec 而不是原来的 `file:` ——
-     * 这一改就是把「一个下载下来的 tgz」换成「GitHub 上某个 tag」，
-     * 下次检查更新才查得到东西。
-     *
-     * 三档：渲染层带下来的确定坐标 > 检查更新时存在记录里的 > 现在自己问一次远端。
-     * 最后一档是为「界面没传」准备的兜底 —— 多花几秒，但不会把 file: 原样重装一遍。
-     */
-    let specFor = specPins.get(name) ?? rec.remoteSpec ?? rec.spec
-    if (!specPins.has(name) && !rec.remoteSpec && rec.remoteGitUrl && rec.sourceKind === 'file') {
-      logSystem(ctx, hooks, `${name} 是本地 tarball，先问一次远端最新标签…`)
-      const ask = await latestGitTag(rec.remoteGitUrl)
-      if (ask.ok) {
-        specFor = ask.latest.spec
-        logSystem(ctx, hooks, `  → 改从 ${ask.latest.spec} 更新（原来是本地文件）`)
-      } else {
-        logSystem(ctx, hooks, `  → 读不到远端标签（${ask.error}），仍按原 spec 重装`)
-      }
-    }
-    installArgs.push(rec.sourceKind === 'npm' ? `${name}@${pin ?? 'latest'}` : specFor)
-    touched.push(name)
-    if (rec.sourceKind === 'npm' && pin) wanted.set(name, pin)
-  }
-
-  /*
-   * 清单是刚从磁盘读的，latestVersion 一律是 null（那要联网才知道）。
-   * 更新要「钉版本」就得先补一次远端查询，否则 pin 永远是空的。
-   * 走到这里的只剩「前端没给版本、清单里也没有」的 npm 包 —— 上面两档都插空了才轮到它。
-   */
-  const unknownLatest = touched.filter((n) => !wanted.has(n) && pool.get(n)?.sourceKind === 'npm')
-  if (unknownLatest.length > 0) {
-    try {
-      const checked = await updates.checkUpdates(ctx.profile, unknownLatest)
-      for (const [name, rec] of Object.entries(checked)) {
-        if (rec.latestVersion) wanted.set(name, rec.latestVersion)
-      }
-      for (let i = 0; i < installArgs.length; i += 1) {
-        const name = touched[i]
-        const pin = name ? wanted.get(name) : undefined
-        if (name && pin && installArgs[i] === `${name}@latest`) installArgs[i] = `${name}@${pin}`
-      }
-    } catch (err) {
-      logSystem(ctx, hooks, `查远端版本失败（继续按 latest 更新）：${err instanceof Error ? err.message : String(err)}`)
-    }
-  }
-
-  /* 所有需要重装的包合并成一次 pnpm add */
-  if (installArgs.length > 0) {
-    const bundlesBefore = bundlesSnapshot(ctx.profileDir)
-    logSystem(ctx, hooks, `开始更新 ${touched.length} 个包：${touched.join('、')}`)
-    let run = await runPnpmAddish(ctx, hooks, ['add', ...installArgs])
-    progressPhase(ctx, hooks, 'verifying')
-    if (run.code !== 0) {
-      /*
-       * 同 opInstall：退出码非零也可能是假失败（pnpm 的「未批准构建脚本」会把
-       * 成功收成非零）。磁盘上版本真的动了，就当这次更新成立。
-       */
-      ctx.cached = null
-      const afterFail = toSnapshot(await safeList(ctx.profile, ctx, hooks))
-      const moved = touched.filter((name) => {
-        const now = afterFail.get(name) ?? installedOnDisk(ctx.profileDir, name).version ?? null
-        const prev = before.get(name) ?? null
-        return now !== null && now !== prev
-      })
-
-      if (moved.length > 0) {
-        logSystem(
-          ctx,
-          hooks,
-          `更新命令的退出码是 ${String(run.code)}，但 ${moved.join('、')} 的版本确实变了 —— 按更新成功算（pnpm 会把「有依赖带构建脚本没被批准」这类提示升级成非零退出）`
-        )
-        run = { ...run, code: 0 }
-      } else {
-        const detail = run.timedOut
-          ? '更新超时，已终止'
-          : run.incompatible.length > 0
-            ? '新版本与当前 dsh 运行时不兼容，官方已拒绝更新（版本保持不变）'
-            : errorSummary(run.log)
-        return fail(ctx, hooks, `更新失败（exit ${String(run.code)}）：${detail}`, run.code)
-      }
-    }
-
-    /*
-     * 钉了版本也可能被 pnpm 的供应链冷却悄悄压回旧版（不报错，直接降级）。
-     * 这是「点了更新但版本没到位」的唯一成因，替它加一次精确豁免再补一遍，
-     * 并把发生了什么写进日志 —— 用户明确点过更新，这一下是他要的。
-     */
-    ctx.cached = null
-    let afterRecords = await safeList(ctx.profile, ctx, hooks)
-    const stuck = touched.filter((name) => {
-      const want = wanted.get(name)
-      const got = findRecord(afterRecords, name)?.version ?? null
-      return Boolean(want && got && compareVersions(got, want) < 0)
-    })
-    if (stuck.length > 0) {
-      const keys = stuck.map((name) => `${name}@${wanted.get(name)}`)
-      const fix = profileYaml.ensureReleaseAgeExclude(ctx.profileDir, keys)
-      if (fix.ok && fix.added.length > 0) {
-        logSystem(
-          ctx,
-          hooks,
-          `pnpm 的供应链冷却策略把 ${keys.join('、')} 压回了旧版本，已写入 minimumReleaseAgeExclude，再补一次`
-        )
-        const retry = await runPnpmAddish(
-          ctx,
-          hooks,
-          ['add', ...stuck.map((name) => `${name}@${wanted.get(name)}`)]
-        )
-        progressPhase(ctx, hooks, 'verifying')
-        if (retry.code === 0) {
-          run = retry
-          ctx.cached = null
-          afterRecords = await safeList(ctx.profile, ctx, hooks)
-        } else {
-          logSystem(ctx, hooks, `补装失败，版本停在当前值：${errorSummary(retry.log)}`)
-        }
-      } else if (!fix.ok) {
-        logSystem(ctx, hooks, `写 minimumReleaseAgeExclude 失败：${fix.error ?? '未知原因'}`)
-      }
-    }
-
-    for (const name of touched) {
-      const from = before.get(name) ?? null
-      const to = findRecord(afterRecords, name)?.version ?? from
-      const changed = from !== to
-      addChange(ctx, { name, from, to, action: changed ? 'updated' : 'unchanged' })
-      const want = wanted.get(name)
-      const short = want && to && compareVersions(to, want) < 0 ? `（远端最新 ${want}，pnpm 供应链策略只给到 ${to}）` : ''
-      logSystem(ctx, hooks, changed ? `${name}：${from ?? '(未知)'} → ${to ?? '(未知)'}${short}` : `${name}：已是最新（${from ?? '未知'}）`)
-    }
-    if (run.official) reportBundleDiff(ctx, hooks, bundlesBefore, bundlesSnapshot(ctx.profileDir))
-  }
-
-  /* link 类型走 pnpm install 重新对齐软链 */
-  if (links.length > 0) {
-    logSystem(ctx, hooks, `本地链接包走重连（pnpm install）：${links.join('、')}`)
-    const run = await runPnpmAddish(ctx, hooks, ['install'])
-    progressPhase(ctx, hooks, 'verifying')
-    if (run.code !== 0) {
-      logSystem(ctx, hooks, `链接包重连失败：${errorSummary(run.log)}`)
-    } else {
-      for (const name of links) {
-        addChange(ctx, { name, from: before.get(name) ?? null, to: before.get(name) ?? null, action: 'unchanged' })
-      }
-    }
-  }
-
-  const updated = ctx.changes.filter((c) => c.action === 'updated')
-  const message =
-    updated.length > 0
-      ? `已更新 ${updated.length} 个包：${updated.map((c) => c.name).join('、')}`
-      : '更新命令执行完成，版本没有变化（可能已经是最新）'
-
-  return finish(ctx, hooks, { ok: true, code: 0, message, restartRequired: true })
+  return finish(ctx, hooks, { ok, partial: !ok && removedCount > 0, code: ok ? 0 : 1,
+    message: stateError ? `${message}；停用记录未保存，见日志` : message, restartRequired: removedCount > 0 })
 }
 
 /* ------------------------------------------------------------------ *
@@ -1748,7 +1472,6 @@ async function opToggle(
 
   const backup = backupProfilePkg(ctx.profileDir)
   logSystem(ctx, hooks, backup ? `已备份 package.json → ${backup}` : 'package.json 不存在，跳过备份')
-  ensurePnpmBaseline(ctx, hooks)
 
   /* 读一次 state，全程在内存里改，最后一次写盘 */
   let disabledMap: Record<string, number | null> = {}
@@ -1790,25 +1513,28 @@ async function opToggle(
         logSystem(ctx, hooks, `停用失败（写 bundles 失败）：${name}`)
         continue
       }
-      disabledMap[name] = index >= 0 ? index : null
+      if (index >= 0 || !Object.hasOwn(disabledMap, name)) disabledMap[name] = index >= 0 ? index : null
       okCount += 1
       addChange(ctx, { name, from: null, to: null, action: 'unbundled' })
       logSystem(ctx, hooks, `${name} 已移出加载列表（原位置 ${index >= 0 ? index : '未知'}）`)
     }
   }
 
+  let stateError = false
   try {
-    state.writeConsoleState(ctx.profileDir, { disabled: disabledMap, updatedAt: Date.now() })
+    if (okCount > 0) state.writeConsoleState(ctx.profileDir, { disabled: disabledMap, updatedAt: Date.now() })
   } catch (err) {
-    logSystem(ctx, hooks, `写入停用名单失败（不影响本次改动）：${err instanceof Error ? err.message : String(err)}`)
+    stateError = true
+    logSystem(ctx, hooks, `写入停用名单失败：${err instanceof Error ? err.message : String(err)}`)
   }
 
   const verb = enable ? '启用' : '停用'
-  const ok = failCount === 0 && okCount > 0
+  const ok = failCount === 0 && okCount > 0 && !stateError
   const message =
     okCount === 0 ? `${verb}失败：没有生效的包` : failCount === 0 ? `已${verb} ${okCount} 个包` : `${verb}完成：成功 ${okCount} 个，失败 ${failCount} 个`
 
-  return finish(ctx, hooks, { ok, code: ok ? 0 : 1, message, restartRequired: true })
+  return finish(ctx, hooks, { ok, partial: !ok && okCount > 0, code: ok ? 0 : 1,
+    message: stateError ? `${message}；停用记录未保存，见日志` : message, restartRequired: okCount > 0 })
 }
 
 /* ------------------------------------------------------------------ *
@@ -1823,7 +1549,7 @@ async function opRepair(ctx: Ctx, hooks: OpHooks | undefined): Promise<OpResult>
   }
 
   logSystem(ctx, hooks, '按 package.json 重新对齐依赖（pnpm install）')
-  const run = await runPnpmAddish(ctx, hooks, ['install'], 15 * 60 * 1000)
+  const run = await runPnpmOp(ctx, hooks, ['install'], 15 * 60 * 1000)
   ctx.cached = null
 
   if (run.code !== 0) {
@@ -1868,6 +1594,8 @@ async function opInstallManifest(
     return fail(ctx, hooks, pv.error ?? '清单解析失败')
   }
 
+  for (const warning of pv.warnings) logSystem(ctx, hooks, `提醒：${warning}`)
+
   /* 3. 全都装过了 */
   if (pv.missing.length === 0) {
     if (pv.total === 0) {
@@ -1888,9 +1616,6 @@ async function opInstallManifest(
     })
   }
 
-  /* 4. 把预览里的提醒都写进日志，别让用户对着界面猜 */
-  for (const w of pv.warnings) logSystem(ctx, hooks, `提醒：${w}`)
-
   logSystem(
     ctx,
     hooks,
@@ -1906,17 +1631,20 @@ async function opInstallManifest(
   const bundlesBefore = bundlesSnapshot(ctx.profileDir)
   progressPhase(ctx, hooks, 'preparing', pv.missing.length)
   logSystem(ctx, hooks, `开始批量安装 ${pv.missing.length} 个插件`)
-  const run = await runPnpmAddish(ctx, hooks, ['add', ...pv.specs], 15 * 60 * 1000)
+  const run = await runPnpmOp(ctx, hooks, ['add', ...pv.specs], 15 * 60 * 1000)
   const jobs = pv.missing.map((entry, i) => ({ entry, spec: pv.specs[i]!, outcome: run }))
   let deps = readProfilePkg(ctx.profileDir)?.dependencies ?? {}
   const landed = (name: string) => Object.hasOwn(deps, name) && installedOnDisk(ctx.profileDir, name).present
   const remaining = jobs.filter(({ entry }) => !landed(entry.name))
-  if (remaining.length && jobs.length > 1 && !cancelled.has(ctx.opId)) {
-    logSystem(ctx, hooks, `批量安装退出码 ${String(run.code)}，逐个补装 ${remaining.length} 个未落盘的包`)
-    for (const job of remaining) {
+  const blocked = run.timedOut || run.incompatible.length > 0 ||
+    /ERR_PNPM_(?:MINIMUM_RELEASE_AGE|GIT_DEP_PREPARE|IGNORED_BUILDS)/.test(run.log)
+  if (remaining.length && remaining.length < jobs.length && !blocked && !cancelled.has(ctx.opId)) {
+    const retryJobs = remaining.slice(0, 8)
+    logSystem(ctx, hooks, `批量安装部分落盘，最多补装 ${retryJobs.length} 个；不会修改安装安全策略`)
+    for (const job of retryJobs) {
       if (cancelled.has(ctx.opId)) break
       logSystem(ctx, hooks, `逐个安装：${job.spec}`)
-      job.outcome = await runPnpmAddish(ctx, hooks, ['add', job.spec], 15 * 60 * 1000)
+      job.outcome = await runPnpmOp(ctx, hooks, ['add', job.spec], 2 * 60 * 1000)
     }
     deps = readProfilePkg(ctx.profileDir)?.dependencies ?? {}
   }
@@ -1946,7 +1674,19 @@ async function opInstallManifest(
       continue
     }
 
-    if (outcome.code !== 0) logSystem(ctx, hooks, `${name} 命令退出码 ${String(outcome.code)}，已确认依赖落盘`)
+    const actual = typeof pkg.version === 'string' ? pkg.version : null
+    const desired = entry.sourceKind === 'npm' ? exactVersion(entry.spec) : null
+    if (cancelled.has(ctx.opId) || outcome.timedOut || outcome.incompatible.length
+        || (outcome.code !== 0 && !isBuildWarning(outcome)) || (desired && exactVersion(actual) !== desired)) {
+      const reason = desired && exactVersion(actual) !== desired
+        ? `未装到指定版本 ${desired}（当前 ${actual ?? '未知'}）`
+        : cancelled.has(ctx.opId) ? '已取消'
+        : outcome.timedOut ? '安装超时' : errorSummary(outcome.log) || '未能验证安装结果'
+      failed.push({ name, detail: `文件已落盘，但${reason}` })
+      addChange(ctx, { name, from: null, to: actual, action: 'added' })
+      continue
+    }
+    if (outcome.code !== 0) logSystem(ctx, hooks, `${name} 已落盘，存在未运行的构建步骤`)
     installedNames.push(name)
     installedEntries.push(entry)
     addChange(ctx, { name, from: null, to: typeof pkg.version === 'string' ? pkg.version : null, action: 'added' })
@@ -1968,14 +1708,18 @@ async function opInstallManifest(
   const nextBundles = [...bundles]
   const bundleChanged = nextBundles.length !== bundlesAfterInstall.length
     || nextBundles.some((name, i) => name !== bundlesAfterInstall[i])
-  const { restored, specsRestored } = await dshpm.withOfficialLock(
-    env.getInstallRoot(), path.join(ctx.profileDir, 'package.json'), async () => ({
-      specsRestored: manifest.restoreNpmSpecs(ctx.profileDir, installedEntries),
-      restored: bundleChanged ? setBundles(ctx.profileDir, nextBundles) : { ok: true, error: null }
-    })
-  )
+  const specsRestored = manifest.restoreNpmSpecs(ctx.profileDir, installedEntries)
+  const restored = bundleChanged ? setBundles(ctx.profileDir, nextBundles) : { ok: true, error: null }
+  let stateError = false
+  if (restored.ok && disabledChanged) {
+    try {
+      state.writeConsoleState(ctx.profileDir, { disabled, updatedAt: Date.now() })
+    } catch (error) {
+      stateError = true
+      logSystem(ctx, hooks, `停用记录未保存：${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
 
-  if (restored.ok && disabledChanged) state.writeConsoleState(ctx.profileDir, { disabled, updatedAt: Date.now() })
   const afterBundles = restored.ok ? nextBundles : bundlesAfterInstall
   reportBundleDiff(ctx, hooks, bundlesBefore, afterBundles)
   if (!restored.ok) {
@@ -1985,7 +1729,7 @@ async function opInstallManifest(
     logSystem(ctx, hooks, `清单原始安装规格恢复失败：${specsRestored.error}`)
   }
 
-  if (failed.length || !restored.ok || !specsRestored.ok) {
+  if (failed.length || !restored.ok || !specsRestored.ok || stateError) {
     ctx.failed = true
 
     /*
@@ -2025,40 +1769,19 @@ async function opInstallManifest(
       `清单导入：${installedNames.length} 个装好，${failed.length} 个安装失败` +
       (failed.length ? `（${shown}${rest}）` : '') +
       (restored.ok ? '' : '，加载状态恢复失败，详见操作日志') +
-      (specsRestored.ok ? '' : '，原始安装规格恢复失败，详见操作日志')
+      (specsRestored.ok ? '' : '，原始安装规格恢复失败，详见操作日志') +
+      (stateError ? '，停用记录未保存，详见操作日志' : '')
     return finish(ctx, hooks, {
       ok: false,
       /* 部分成功：界面按「部分完成」报，别把装好的那批一起打成红色失败 */
-      partial: installedNames.length > 0,
+      partial: ctx.changes.length > 0,
       code: run.code || 1,
       message,
-      restartRequired: installedNames.length > 0
+      restartRequired: ctx.changes.length > 0
     })
   }
 
   const loaded = installedNames.filter((name) => bundles.has(name)).length
   const message = `已从清单安装 ${installedNames.length} 个插件，其中 ${loaded} 个进入加载列表`
   return finish(ctx, hooks, { ok: true, code: 0, message, restartRequired: true })
-}
-
-/* ------------------------------------------------------------------ *
- * 小导出：给 UI / 别的模块用
- * ------------------------------------------------------------------ */
-
-/** 当前 profile 的 bundles 快照（只读） */
-export function currentBundles(profileDir: string): string[] {
-  try {
-    return getBundles(profileDir)
-  } catch {
-    return []
-  }
-}
-
-/** 当前 profile 的 package.json（只读） */
-export function currentProfilePkg(profileDir: string): any | null {
-  try {
-    return readProfilePkg(profileDir)
-  } catch {
-    return null
-  }
 }

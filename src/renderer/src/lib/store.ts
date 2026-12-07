@@ -21,6 +21,12 @@ import {
 } from 'react'
 
 import { api, toMessage } from '../api'
+import type { previewUpdateRows } from './update-feedback'
+import { createPluginUpdateActions } from './plugin-update-actions'
+import {
+  createForegroundRefresh, installationOf, reconcileForegroundInventory, sameInstallation, summarizeInventoryChanges,
+  type PluginInstallation
+} from './foreground-refresh'
 import { DEFAULT_SETTINGS } from '../../../shared/ipc'
 /**
  * 环境类失败要给的出口（「去设置里指定安装目录」）得先把设置面板叫起来、
@@ -37,6 +43,7 @@ import type {
   OpRequest,
   OpResult,
   PluginRecord,
+  PluginUpdateOutcome,
   ProfileSummary,
   RuntimeInfo,
   UpdateCheckProgress,
@@ -80,7 +87,7 @@ export const FILTERS: FilterMeta[] = [
 /* 日志也是 view：用户原话「日志为什么点开之后还是在已安装，而不是显示日志呢」——
  * 底部抽屉永远盖不住主区，侧栏点「运行日志」就必须把主区换成日志。
  * 与抽屉的另一个区别：view 是互斥的目的地，抽屉是「叠在别人身上的一块」。 */
-export type ViewKey = 'plugins' | 'install' | 'logs' | 'fonts'
+export type ViewKey = 'plugins' | 'install' | 'logs' | 'fonts' | 'compare'
 
 export type ToastLevel = 'info' | 'success' | 'warn' | 'error'
 
@@ -114,6 +121,8 @@ export interface ConfirmRequest {
   bullets?: string[]
   confirmLabel: string
   cancelLabel?: string
+  closeOnly?: boolean
+  updateRows?: ReturnType<typeof previewUpdateRows> | PluginUpdateOutcome[]
   danger?: boolean
   /** 键值明细：会改哪些文件、装到哪个 profile、来源被归一化成什么 */
   kv?: ConfirmKV[]
@@ -177,12 +186,8 @@ export interface CheckState {
  * 那一侧），所以这里存快照、刷新时缝回新清单上。
  */
 export interface UpdateSnapshot {
-  /**
-   * 结下这条结论时该包的已装版本。
-   * 为什么必须有它：结论是「已装版本 vs registry latest」比出来的，
-   * 版本一变（重装 / 升级 / 换了 tag）结论就不再成立，光看包名还在不在会漏。
-   */
-  atVersion: string | null
+  /** 结论只适用于检查时的版本、来源和安装状态。 */
+  installation: PluginInstallation
   latestVersion: string | null
   updateAvailable: boolean
   updateKind: UpdateKind
@@ -295,6 +300,7 @@ type Action =
   | { type: 'pluginsStart' }
   | { type: 'plugins'; value: PluginRecord[] }
   | { type: 'pluginsPatch'; value: PluginRecord[] }
+  | { type: 'foregroundPlugins'; profile: string; value: PluginRecord[]; toastId: number }
   | { type: 'updatesChecked'; value: Record<string, PluginRecord> }
   | { type: 'pluginsError'; message: string | null }
   | { type: 'deepBusy'; name: string | null }
@@ -325,7 +331,7 @@ type Action =
 function snapshotOf(rec: PluginRecord): UpdateSnapshot | null {
   if (rec.checkedAt === null) return null
   return {
-    atVersion: rec.version,
+    installation: installationOf(rec),
     latestVersion: rec.latestVersion,
     updateAvailable: rec.updateAvailable,
     updateKind: rec.updateKind,
@@ -357,7 +363,7 @@ function withSnapshot(rec: PluginRecord, snap: UpdateSnapshot): PluginRecord {
  *   1) 不是当前 profile 的结论原样留着 —— 切 profile 不该把另一边的检查成果冲掉；
  *   2) 这次主进程自己带了结论（checkedAt 非空，例如刚点完检查更新那次刷新）
  *      → 以主进程为准，顺手更新快照；
- *   3) 结论对应的已装版本和现在的 version 对不上（重装 / 升级 / 换 tag / 换 spec）
+ *   3) 结论对应的安装来源、已装版本或安装状态变化（重装 / 升级 / 换 tag / 换 spec）
  *      → 结论作废，宁可让它显示「未检查」，也不要摆一个可能错的答案；
  *   4) 当前 profile 里已经不存在的包 → 结论一起丢，否则「可更新」计数会指向
  *      一个已卸载的幽灵包，用户点更新还会失败。
@@ -366,11 +372,12 @@ function withSnapshot(rec: PluginRecord, snap: UpdateSnapshot): PluginRecord {
 function weaveUpdates(
   list: PluginRecord[],
   updates: Record<string, UpdateSnapshot>,
-  profile: string | null
+  profile: string | null,
+  confirmedEmpty = false
 ): { plugins: PluginRecord[]; updates: Record<string, UpdateSnapshot> } {
   /* 空清单不是「全都卸载了」，而是「还没拿到清单」（切 profile 时 selectProfile 会先
    * 派一个空数组清屏）。这时候什么都不能剪，否则来回切一次 profile 就把那边的结论丢光。 */
-  if (list.length === 0) return { plugins: list, updates }
+  if (list.length === 0 && !confirmedEmpty) return { plugins: list, updates }
 
   const next: Record<string, UpdateSnapshot> = {}
   const belongsToMe = profile !== null ? (id: string): boolean => id.startsWith(`${profile}::`) : () => false
@@ -388,7 +395,7 @@ function weaveUpdates(
     }
     const snap = updates[rec.id]
     if (!snap) return rec
-    if (snap.atVersion !== rec.version) return rec
+    if (!sameInstallation(snap.installation, rec)) return rec
     next[rec.id] = snap
     return withSnapshot(rec, snap)
   })
@@ -563,6 +570,18 @@ function reducer(state: ConsoleState, action: Action): ConsoleState {
       }
     }
 
+    case 'foregroundPlugins': {
+      if (state.activeProfile !== action.profile || state.op || state.pluginsLoading) return state
+      const next = reconcileForegroundInventory(state.plugins, action.value, state.selectedId, state.picks)
+      if (!next.changed.size) return state.pluginsError ? { ...state, pluginsError: null } : state
+      const woven = weaveUpdates(next.plugins, state.updates, action.profile, true)
+      const refreshed = { ...state, ...woven, selectedId: next.selectedId, picks: next.picks, pluginsError: null }
+      return reducer(refreshed, { type: 'toast', value: {
+        id: action.toastId, level: 'info', title: `检测到 ${next.changed.size} 项插件改动`,
+        detail: summarizeInventoryChanges(next.changed)
+      } })
+    }
+
     case 'pluginsPatch': {
       const byId = new Map(state.plugins.map((p) => [p.id, p] as const))
       for (const rec of action.value) {
@@ -576,8 +595,7 @@ function reducer(state: ConsoleState, action: Action): ConsoleState {
       const updates = { ...state.updates }
       const plugins = state.plugins.map((plugin) => {
         const checked = action.value[plugin.name]
-        if (!checked || checked.id !== plugin.id || checked.version !== plugin.version ||
-          checked.spec !== plugin.spec || checked.installed !== plugin.installed) return plugin
+        if (!checked || checked.id !== plugin.id || !sameInstallation(checked, plugin)) return plugin
         const snapshot = snapshotOf(checked)
         if (!snapshot) return plugin
         updates[plugin.id] = snapshot
@@ -782,67 +800,6 @@ export function hasUpdateError(rec: PluginRecord): boolean {
   return rec.updateCheckResult ? rec.updateCheckResult === 'error' : rec.checkedAt !== null && !!rec.updateError
 }
 
-/**
- * 能不能走「批量更新」（列表复选框、表头三态全选、更新选中都只认它）。
- *
- * 为什么和 PluginRow 里那个 `updateAvailable && installed` 不合并成一个函数：
- * 那一处只管「这一行要不要显示更新按钮」，而这里还要额外排掉主进程会跳过的三类
- * （builtin = 随 DSH 发布不能单独更新、link / workspace = 本地开发来源走 git）。
- * 合并了就会出现「界面上勾上了、日志里写跳过」这种对不上，
- * 而这次的整个修复就是「界面上看到的必须就是执行的」。
- */
-export function isUpdateTarget(rec: PluginRecord): boolean {
-  return (
-    rec.updateAvailable === true &&
-    rec.installed &&
-    !rec.builtin &&
-    rec.sourceKind !== 'link' &&
-    rec.sourceKind !== 'workspace'
-  )
-}
-
-/** 更新确认弹窗的明细行：列出「当前版本 → 要去的版本」，超过上限折成「…等 N 个」 */
-function updateConfirmBullets(list: PluginRecord[]): string[] {
-  const shown = list.slice(0, CONFIRM_LIST_MAX)
-  const bullets = shown.map(
-    (p) => `${p.name}  ${p.version ?? '（当前版本未知）'} → ${p.latestVersion ?? '（远端版本未知）'}`
-  )
-  if (list.length > shown.length) bullets.push(`…等 ${list.length} 个`)
-  return bullets
-}
-
-/**
- * 目标 → 要钉住的版本（一起发给主进程的 `versions`）。
- *
- * 为什么非带不可：主进程重新联网查一次可能查到和界面不同的答案（缓存抖动、期间又发了新版），
- * 装完那一行还亮着「可更新」，用户看到的就是「点了没反应」；
- * 钉到确认弹窗里写的那个版本，结果才和用户看到的完全一致，
- * 而且被 pnpm 11 的供应链冷却拦下来时会命中 ERR_PNPM_MINIMUM_RELEASE_AGE，
- * 走主进程 runPnpmAddish 的豁免重试那条路。
- */
-function updateVersions(list: PluginRecord[]): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const p of list) {
-    if (typeof p.latestVersion === 'string' && p.latestVersion !== '') out[p.name] = p.latestVersion
-  }
-  return out
-}
-
-/**
- * 目标 → 更新时要用的 spec（一起发给主进程的 `specs`）。
- *
- * 只有「本地 tarball 追到了远程 tag」这一类包会有值：它们原来在 profile 里是
- * `file:C:/…/x-1.6.69.tgz`，主进程重读磁盘时并不知道远端坐标（那要联网才知道），
- * 不把 `github:owner/repo#v1.6.70` 带下去，就等于让 pnpm 把同一个本地文件再装一遍。
- */
-function updateSpecs(list: PluginRecord[]): Record<string, string> | undefined {
-  const out: Record<string, string> = {}
-  for (const p of list) {
-    if (typeof p.remoteSpec === 'string' && p.remoteSpec !== '') out[p.name] = p.remoteSpec
-  }
-  return Object.keys(out).length > 0 ? out : undefined
-}
-
 /* ------------------------------------------------------------------ *
  * Actions
  * ------------------------------------------------------------------ */
@@ -864,9 +821,11 @@ export interface ConsoleActions {
    */
   applySettings: (next: AppSettings) => void
   selectProfile: (name: string) => Promise<void>
-  loadPlugins: (profile?: string, opts?: { deep?: boolean }) => Promise<void>
+  loadPlugins: (profile?: string) => Promise<void>
   checkUpdates: (names?: string[]) => Promise<void>
   updateOne: (rec: PluginRecord) => Promise<void>
+  rollbackOne: (rec: PluginRecord) => void
+  toggleUpdateHold: (rec: PluginRecord) => Promise<void>
   updateAll: () => Promise<void>
   /** 批量更新「勾选的那批」（目标来自 state.picks，与确认弹窗里列出的完全一致） */
   updateSelected: () => Promise<void>
@@ -956,7 +915,10 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, INITIAL_STATE)
 
   const stateRef = useRef(state)
+  const profileSelectSeq = useRef(0)
   const pluginLoadSeq = useRef(0)
+  const regularLoad = useRef<number | null>(null)
+  const lastLoadedProfile = useRef<string | null>(null)
   const envLoadSeq = useRef(0)
   const runningOp = useRef(false)
   const mutationSeq = useRef(0)
@@ -1052,29 +1014,70 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   /* ----------------------------- 数据装载 ----------------------------- */
 
   const loadPlugins = useCallback(
-    async (profile?: string, opts?: { deep?: boolean }) => {
+    async (profile?: string) => {
       const seq = ++pluginLoadSeq.current
       const target = profile ?? stateRef.current.activeProfile
       if (!target) {
+        lastLoadedProfile.current = null
+        regularLoad.current = null
         dispatch({ type: 'plugins', value: [] })
         return
       }
+      regularLoad.current = seq
       dispatch({ type: 'pluginsStart' })
       try {
-        const list = await api().plugins(target, { deep: opts?.deep ?? false })
-        if (seq === pluginLoadSeq.current) dispatch({ type: 'plugins', value: list })
+        const list = await api().plugins(target)
+        if (seq === pluginLoadSeq.current) {
+          lastLoadedProfile.current = target
+          dispatch({ type: 'plugins', value: list })
+        }
       } catch (err) {
         if (seq !== pluginLoadSeq.current) return
         const message = toMessage(err)
         dispatch({ type: 'pluginsError', message })
         toast('error', '读取插件列表失败', message)
+      } finally {
+        if (regularLoad.current === seq) regularLoad.current = null
       }
     },
     [toast]
   )
 
+  useEffect(() => {
+    const refresh = createForegroundRefresh({
+      scope: () => {
+        const current = stateRef.current
+        const profile = current.activeProfile
+        if (!current.ready || !profile || lastLoadedProfile.current !== profile || regularLoad.current !== null ||
+            current.pluginsLoading || runningOp.current || current.op || document.visibilityState !== 'visible') return null
+        return { profile, listEpoch: pluginLoadSeq.current, mutationEpoch: mutationSeq.current }
+      },
+      read: (profile) => api().plugins(profile, { strict: true, withConsoleMetadata: true }),
+      publish: ({ profile }, rows) => {
+        dispatch({ type: 'foregroundPlugins', profile, value: rows, toastId: ++toastSeq.current })
+      }
+    })
+    const refreshWhenFocused = () => {
+      if (document.hasFocus() && document.visibilityState === 'visible') void refresh.activate()
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') refresh.markAway()
+      else refreshWhenFocused()
+    }
+    window.addEventListener('blur', refresh.markAway)
+    window.addEventListener('focus', refreshWhenFocused)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      refresh.dispose()
+      window.removeEventListener('blur', refresh.markAway)
+      window.removeEventListener('focus', refreshWhenFocused)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [])
+
   const refreshEnv = useCallback(async () => {
     const seq = ++envLoadSeq.current
+    const selection = profileSelectSeq.current
     try {
       const runtime = await api().runtimeInfo()
       const profiles = await api().profiles()
@@ -1082,6 +1085,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       dispatch({ type: 'runtime', value: runtime })
       dispatch({ type: 'profiles', value: profiles })
       dispatch({ type: 'ready' })
+      if (selection !== profileSelectSeq.current) return
 
       const current = stateRef.current.activeProfile
       const preferred = stateRef.current.settings?.defaultProfile ?? null
@@ -1096,6 +1100,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
         await loadPlugins(pick)
       } else {
         dispatch({ type: 'activeProfile', name: null })
+        lastLoadedProfile.current = null
         pluginLoadSeq.current++
         dispatch({ type: 'plugins', value: [] })
       }
@@ -1246,16 +1251,19 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
 
   const selectProfile = useCallback(
     async (name: string) => {
+      const selection = ++profileSelectSeq.current
+      lastLoadedProfile.current = null
+      pluginLoadSeq.current++
       dispatch({ type: 'activeProfile', name })
       dispatch({ type: 'select', id: null })
       dispatch({ type: 'plugins', value: [] })
       try {
         const next = await api().settingsSet({ defaultProfile: name })
-        dispatch({ type: 'settings', value: next })
+        if (selection === profileSelectSeq.current) dispatch({ type: 'settings', value: next })
       } catch (err) {
-        toast('warn', '默认 profile 没存住', toMessage(err))
+        if (selection === profileSelectSeq.current) toast('warn', '默认 profile 没存住', toMessage(err))
       }
-      await loadPlugins(name)
+      if (selection === profileSelectSeq.current) await loadPlugins(name)
     },
     [loadPlugins, toast]
   )
@@ -1333,74 +1341,14 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     [toast]
   )
 
-  const updateOne = useCallback(
-    async (rec: PluginRecord) => {
-      requestConfirm({
-        title: `更新 ${rec.name}？`,
-        message: `${rec.version ?? '（当前版本未知）'} → ${rec.latestVersion ?? '（远端版本未知）'}`,
-        notes: [
-          '会修改 profile 的 package.json，装完需要重启 DSH 才会加载新版本。',
-          /*
-           * 本地 tarball 追到远程的包，更新会顺手把 spec 从 `file:` 改写成 GitHub 坐标 ——
-           * 这是用户看得见的行为变化（以后再装就不依赖那个下载下来的 tgz 了），
-           * 弹窗里必须先说明白，不能等他看到 package.json 才发现。
-           */
-          ...(rec.remoteSpec
-            ? [`这个包现在装的是本地 tarball，更新后会改成从 ${rec.remoteSpec} 装，以后检查更新就能直接比远端标签。`]
-            : [])
-        ],
-        kv: [
-          { key: '装到', value: rec.profile, mono: true },
-          { key: '会修改', value: `${rec.profile}/package.json 与 pnpm-lock.yaml`, mono: true }
-        ],
-        confirmLabel: '更新',
-        onConfirm: () =>
-          void runOp(
-            {
-              kind: 'update',
-              profile: rec.profile,
-              targets: [rec.name],
-              /* 同上：钉到这一行「→ x.y.z」写着的那个版本，别让主进程再猜一次 */
-              versions: rec.latestVersion ? { [rec.name]: rec.latestVersion } : undefined,
-              specs: updateSpecs([rec])
-            },
-            `更新 ${rec.name}`
-          )
-      })
-    },
-    [requestConfirm, runOp]
-  )
-
-  const updateBatch = useCallback(async (selectedOnly: boolean) => {
-    if (runningOp.current) return
-    const profile = stateRef.current.activeProfile
-    if (!profile) return
-    const selected = new Set(stateRef.current.picks)
-    const list = stateRef.current.plugins.filter((p) =>
-      isUpdateTarget(p) && (!selectedOnly || selected.has(p.name)))
-    const count = list.length
-    if (count === 0) {
-      toast('info', selectedOnly ? '勾选项中没有可更新的插件' : '没有可更新的插件')
-      return
-    }
-    const label = selectedOnly ? '更新选中' : '更新全部'
-    const targets = list.map((p) => p.name)
-    requestConfirm({
-      title: `更新 ${count} 个插件？`,
-      message: `将更新 ${profile} 中的以下插件。`,
-      bullets: updateConfirmBullets(list),
-      notes: ['更新完成后，重启 DSH 以加载新版本。'],
-      confirmLabel: label,
-      onConfirm: () =>
-        void runOp(
-          { kind: 'update-all', profile, targets, versions: updateVersions(list), specs: updateSpecs(list) },
-          `${label}（${count} 个）`
-        )
-    })
-  }, [requestConfirm, runOp, toast])
-
-  const updateAll = useCallback(() => updateBatch(false), [updateBatch])
-  const updateSelected = useCallback(() => updateBatch(true), [updateBatch])
+  const { updateOne, updateAll, updateSelected, rollbackOne, toggleUpdateHold } = useMemo(() => createPluginUpdateActions({
+    readState: () => stateRef.current,
+    isRunning: () => runningOp.current,
+    isEnvFailure,
+    requestConfirm,
+    runOp,
+    toast
+  }), [requestConfirm, runOp, toast])
 
   /**
    * 勾选池按 picks 取记录（三个批量操作共用）。
@@ -1691,8 +1639,14 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     async (rec: PluginRecord) => {
       dispatch({ type: 'deepBusy', name: rec.name })
       try {
-        const list = await api().plugins(rec.profile, { deep: true })
-        dispatch({ type: 'pluginsPatch', value: list })
+        const revision = mutationSeq.current
+        const list = await api().plugins(rec.profile, { sizeFor: rec.name })
+        const measured = list.find((item) => item.id === rec.id)
+        const current = stateRef.current.plugins.find((item) => item.id === rec.id)
+        if (revision === mutationSeq.current && stateRef.current.activeProfile === rec.profile
+            && measured && current && measured.version === current.version && measured.path === current.path) {
+          dispatch({ type: 'pluginsPatch', value: [{ ...current, sizeBytes: measured.sizeBytes }] })
+        }
       } catch (err) {
         toast('error', '计算占用大小失败', toMessage(err))
       } finally {
@@ -1861,6 +1815,8 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       loadPlugins,
       checkUpdates,
       updateOne,
+      rollbackOne,
+      toggleUpdateHold,
       updateAll,
       updateSelected,
       disableSelected,
@@ -1907,6 +1863,8 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       loadPlugins,
       checkUpdates,
       updateOne,
+      rollbackOne,
+      toggleUpdateHold,
       updateAll,
       updateSelected,
       disableSelected,

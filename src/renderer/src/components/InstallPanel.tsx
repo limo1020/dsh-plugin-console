@@ -8,6 +8,7 @@
 
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { InstallPreview, ManifestPreview, SearchHit, VersionOption } from '../../../shared/types'
+import { matchesInstallPreview } from '../lib/install-preview'
 import { api, toMessage, useDebouncedValue } from '../api'
 import { useConsole, type InstallConfirmHint } from '../lib/store'
 import { hitDesc } from '../lib/desc'
@@ -215,47 +216,30 @@ function AutoTab({ profile, busy }: { profile: string; busy: boolean }) {
   const [input, setInput] = useState('')
   const debounced = useDebouncedValue(input.trim(), 400)
 
-  const [preview, setPreview] = useState<InstallPreview | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
-  /** 版本面板是否展开（选特定版本 / 降级都走它） */
+  const [checked, setChecked] = useState<{ input: string; profile: string; preview?: InstallPreview; error?: string } | null>(null)
   const [pickOpen, setPickOpen] = useState(false)
 
   useEffect(() => {
-    if (!debounced) {
-      setPreview(null)
-      setErr(null)
-      setLoading(false)
-      return
-    }
+    if (!debounced) return
     let alive = true
-    setLoading(true)
-    api()
-      .installPreview(profile, debounced)
-      .then((r) => {
-        if (!alive) return
-        setPreview(r)
-        setErr(null)
-      })
-      .catch((e: unknown) => {
-        if (!alive) return
-        setPreview(null)
-        setErr(toMessage(e))
-      })
-      .finally(() => {
-        if (alive) setLoading(false)
-      })
-    return () => {
-      alive = false
-    }
+    api().installPreview(profile, debounced).then((preview) => {
+      if (alive) setChecked({ input: debounced, profile, preview })
+    }).catch((error: unknown) => {
+      if (alive) setChecked({ input: debounced, profile, error: toMessage(error) })
+    })
+    return () => { alive = false }
   }, [debounced, profile])
 
-  const parsedOk = preview ? preview.parsed.ok : true
-  const canInstall = !!input.trim() && !busy && !loading && parsedOk
+  const current = checked?.input === input.trim() && checked.profile === profile ? checked : null
+  const preview = current?.preview ?? null
+  const err = current?.error
+  const loading = Boolean(input.trim() && !current)
+  const parsedOk = preview?.parsed.ok ?? true
+  const canInstall = !busy && matchesInstallPreview(preview, profile, input)
 
   const onInstall = async () => {
     const spec = input.trim()
-    if (!spec) return
+    if (!canInstall || !spec) return
     // 把预检结果一起交给确认弹窗，用户在弹窗里就能看到「来源 / 装到 / 会改什么」
     const hint: InstallConfirmHint | undefined = preview
       ? {
@@ -269,7 +253,7 @@ function AutoTab({ profile, busy }: { profile: string; busy: boolean }) {
     const res = await actions.installSpec(spec, profile, hint)
     if (res?.ok) {
       setInput('')
-      setPreview(null)
+      setChecked(null)
       setPickOpen(false)
     }
   }
@@ -281,7 +265,7 @@ function AutoTab({ profile, busy }: { profile: string; busy: boolean }) {
       normalized: option.spec,
       name: preview?.resolvedName ?? null,
       version: option.value,
-      isDshPlugin: preview?.isDshPlugin ?? null,
+      isDshPlugin: preview?.resolvedVersion === option.value ? preview.isDshPlugin : null,
       alreadyInstalled: preview?.alreadyInstalled ?? null
     })
   }
@@ -295,7 +279,7 @@ function AutoTab({ profile, busy }: { profile: string; busy: boolean }) {
             className="input input--mono input--lg"
             placeholder="https://github.com/owner/repo  或  owner/repo"
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => { setInput(e.target.value); setPickOpen(false) }}
             spellCheck={false}
             autoComplete="off"
             aria-label="插件来源"
@@ -331,6 +315,7 @@ function AutoTab({ profile, busy }: { profile: string; busy: boolean }) {
       {pickOpen && input.trim() ? (
         <div className="install__picker">
           <VersionPicker
+            key={`${profile}:${input.trim()}`}
             profile={profile}
             input={input.trim()}
             current={installedVersionOf(state.plugins, profile, preview?.resolvedName)}
@@ -674,6 +659,8 @@ function ManualTab({ profile, busy }: { profile: string; busy: boolean }) {
 /** 预览里列几个包名，多的折成「…等 N 个」 */
 const PRESENT_PREVIEW_MAX = 6
 const MISSING_PREVIEW_MAX = 12
+// 主进程也会验证粘贴或导入的 UTF-8 内容。
+const MAX_MANIFEST_FILE_BYTES = 1024 * 1024
 
 function ImportTab({ profile, busy }: { profile: string; busy: boolean }) {
   const { actions } = useConsole()
@@ -714,10 +701,14 @@ function ImportTab({ profile, busy }: { profile: string; busy: boolean }) {
 
   const onPickFile = async (file: File | null) => {
     if (!file || locked) return
-    setReading(true)
     setText('')
     setChecked(null)
     setFileName(file.name)
+    if (file.size > MAX_MANIFEST_FILE_BYTES) {
+      setReadErr('清单过大，最多支持 1 MiB，请拆成多份。')
+      return
+    }
+    setReading(true)
     setReadErr(null)
     try {
       setText(await file.text())
@@ -889,7 +880,7 @@ function ImportTab({ profile, busy }: { profile: string; busy: boolean }) {
             <EmptyState
               compact
               icon="✓"
-              title={ok.total ? '清单里的插件已全部安装' : '清单中没有可安装的插件'}
+              title={ok.total ? '没有缺少的插件，现有插件未改动' : '清单中没有可安装的插件'}
             />
           ) : (
             <div className="install__row">

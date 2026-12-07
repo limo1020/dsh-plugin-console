@@ -239,14 +239,17 @@ function FontEditor({ roles, draft, fonts, disabled, onChange, stateOf }: FontEd
             <span className="fp__sample-label">{label}</span>
             {key === 'text' ? (
               <div className="fp__sample-text" style={{ fontFamily: fontStack(draft[key], fallback) }}>
-                <div>插件工作台</div>
-                <span>版本已更新 · Aa 012345</span>
+                <div>插件工作台 · Aa 012345</div>
+                <span>版本已更新 · The quick brown fox.</span>
               </div>
             ) : (
               <pre style={{ fontFamily: fontStack(draft[key], fallback) }}>
-                {key === 'terminal' ? 'PS> dsh --version\n  DeepSeek Harness' : 'const plugin = "dsh";\nstatus: ready  →  1.2.3'}
+                {key === 'terminal' ? 'PS> dsh --version\n  终端预览 · Il1 O0 012345' : 'const plugin = "dsh"; // 代码\nIl1 O0 {} [] -> 012345'}
               </pre>
             )}
+            <span className="fp__sample-family truncate" title={draft[key] || undefined}>
+              {draft[key] ? `所选字体：${draft[key]}` : '默认字体'}
+            </span>
           </div>
         ))}
       </section>
@@ -284,6 +287,8 @@ function FontPicker({ label, value, fonts, disabled, onChange }: FontPickerProps
     return key ? fonts.fonts.filter((font) => font.toLowerCase().includes(key)) : fonts.fonts
   }, [fonts, open, search])
 
+  const exactMatch = matches.find((font) => font.toLowerCase() === search.toLowerCase())
+
   const close = () => {
     setOpen(false)
     triggerRef.current?.focus()
@@ -312,10 +317,15 @@ function FontPicker({ label, value, fonts, disabled, onChange }: FontPickerProps
           <input className="input fpick__search" autoFocus value={query} maxLength={512}
             placeholder="搜索或输入字体名" aria-label="搜索或输入字体名" spellCheck={false}
             onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing && search) pick(search) }} />
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' || event.nativeEvent.isComposing || !search) return
+              // pick() returns focus to the trigger. Do not let Enter activate it again.
+              event.preventDefault()
+              pick(exactMatch ?? search)
+            }} />
           <div className="fpick__quick">
             <button type="button" className="btn btn--sm" onClick={() => pick('')}>默认字体</button>
-            {search ? (
+            {search && !exactMatch ? (
               <button type="button" className="btn btn--sm truncate" title={search} onClick={() => pick(search)}>
                 使用 {search}
               </button>
@@ -328,7 +338,7 @@ function FontPicker({ label, value, fonts, disabled, onChange }: FontPickerProps
                   aria-pressed={font === value} onClick={() => pick(font)}>{font}</button>
               ))}
             </div>
-          ) : null}
+          ) : search ? <span className="fp__hint">没找到同名系统字体，可手动使用。</span> : null}
           {matches.length > LIST_LIMIT ? <span className="fp__hint">显示 {LIST_LIMIT} / {matches.length} 个字体</span> : null}
         </div>
       ) : null}

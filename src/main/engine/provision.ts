@@ -32,7 +32,7 @@
  *    没有区别。所以这里不用 `fs.cp`（它不给回调），改成先走一遍算出总量、再逐个拷。
  */
 
-import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 import type {
@@ -56,6 +56,8 @@ const RUNTIME_JSON = 'runtime.json'
 const MARKER = '.dsh-console-provision.json'
 
 const ALL_PARTS: RuntimePayloadPart[] = ['node', 'pnpm', 'python']
+const PROBE_SAMPLE_BYTES = 64 * 1024
+const VERIFY_BATCH = 24
 
 /** 每块载荷在 dependencies 下的目录名 */
 const PART_DIR: Record<RuntimePayloadPart, string> = {
@@ -92,6 +94,7 @@ interface RuntimeManifest {
   python: string
   node?: string
   pnpm?: string
+  payloadDigest?: string
   pythonPackages?: Record<string, string>
 }
 
@@ -106,12 +109,16 @@ async function readManifest(dir: string): Promise<{ manifest: RuntimeManifest | 
   } catch {
     return { manifest: null, problem: `这个目录里没有 ${RUNTIME_JSON}` }
   }
-  let parsed: Record<string, unknown>
+  let data: unknown
   try {
-    parsed = JSON.parse(raw) as Record<string, unknown>
+    data = JSON.parse(raw)
   } catch {
     return { manifest: null, problem: `${RUNTIME_JSON} 不是合法 JSON` }
   }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return { manifest: null, problem: `${RUNTIME_JSON} 必须是 JSON 对象` }
+  }
+  const parsed = data as Record<string, unknown>
   const platform = typeof parsed.platform === 'string' ? parsed.platform : ''
   const arch = typeof parsed.arch === 'string' ? parsed.arch : ''
   const desktopVersion = typeof parsed.desktopVersion === 'string' ? parsed.desktopVersion : ''
@@ -125,6 +132,8 @@ async function readManifest(dir: string): Promise<{ manifest: RuntimeManifest | 
     python,
     node: asVersion(parsed.node) ?? undefined,
     pnpm: asVersion(parsed.pnpm) ?? undefined,
+    payloadDigest: typeof parsed.payloadDigest === 'string' && /^[a-f0-9]{64}$/i.test(parsed.payloadDigest) ?
+      parsed.payloadDigest.toLowerCase() : undefined,
     pythonPackages:
       parsed.pythonPackages && typeof parsed.pythonPackages === 'object'
         ? (parsed.pythonPackages as Record<string, string>)
@@ -136,10 +145,7 @@ async function readManifest(dir: string): Promise<{ manifest: RuntimeManifest | 
 /**
  * 「是不是同一份」的判据。
  *
- * 刻意**不**比 payloadDigest：那个是官方用来校验完整性的，我们拷的是同一台机器上
- * 同一个安装目录里的文件，digest 一样是常态、不一样说明源被动过（那时确实该重拷）。
- * 但更常见的情况是「DSH 升级了、desktopVersion 变了、载荷内容其实没变」——
- * 那种时候重拷 257 MB 是纯粹的浪费。所以只比版本号三元组。
+ * 比较版本和已有的载荷摘要；老版本没有摘要时仍由关键文件验证兜底。
  */
 function sameManifest(a: RuntimeManifest | null, b: RuntimeManifest | null): boolean {
   if (!a || !b) return false
@@ -149,7 +155,8 @@ function sameManifest(a: RuntimeManifest | null, b: RuntimeManifest | null): boo
     a.arch === b.arch &&
     a.python === b.python &&
     (a.node ?? '') === (b.node ?? '') &&
-    (a.pnpm ?? '') === (b.pnpm ?? '')
+    (a.pnpm ?? '') === (b.pnpm ?? '') &&
+    (!(a.payloadDigest && b.payloadDigest) || a.payloadDigest === b.payloadDigest)
   )
 }
 
@@ -210,30 +217,13 @@ async function planCopy(sourceDir: string, parts: RuntimePayloadPart[]): Promise
     if (seen.has(real)) continue
     seen.add(real)
 
-    let kids: string[]
-    try {
-      kids = await readFileDir(cur.abs)
-    } catch {
-      continue
-    }
+    const kids = await readdir(cur.abs)
     for (const name of kids) {
       const abs = join(cur.abs, name)
       const rel = `${cur.rel}/${name}`
-      let info
-      try {
-        info = await lstat(abs)
-      } catch {
-        continue
-      }
-      if (info.isSymbolicLink()) {
-        /* 顺着链接取真实条目：目标目录里要的是实体文件，不能留一条指向源目录的链接
-         * （源目录在 D 盘的安装根下，用户哪天卸了 DSH 就断了）。 */
-        try {
-          info = await stat(abs)
-        } catch {
-          continue
-        }
-      }
+      let info = await lstat(abs)
+      // 文件链接拷为实体文件；坏链接视为不完整而非悄悄遗漏。
+      if (info.isSymbolicLink()) info = await stat(abs)
       if (info.isDirectory()) {
         entries.push({ rel, kind: 'dir', size: 0 })
         stack.push({ abs, rel })
@@ -255,10 +245,56 @@ async function planCopy(sourceDir: string, parts: RuntimePayloadPart[]): Promise
   return { entries, totalBytes, totalFiles, parts: parts_ }
 }
 
-/** readdir 的薄封装（单独抽出来是为了在 planCopy 里集中处理异常） */
-async function readFileDir(dir: string): Promise<string[]> {
-  const { readdir } = await import('node:fs/promises')
-  return readdir(dir)
+/**
+ * 对比小文件的完整内容、对比大文件的头/中/尾。至多读每个文件三段，
+ * 不声称这是整个运行时的校验和。源可有文件链接，拷贝后的目标必须是实体文件。
+ */
+async function matchingProbe(source: string, destination: string): Promise<boolean> {
+  const dstInfo = await lstat(destination)
+  if (!dstInfo.isFile() || dstInfo.size === 0) return false
+  const src = await open(source, 'r')
+  try {
+    const dst = await open(destination, 'r')
+    try {
+      const size = (await src.stat()).size
+      if (size !== dstInfo.size || (await dst.stat()).size !== size) return false
+      const width = size <= 3 * PROBE_SAMPLE_BYTES ? size : PROBE_SAMPLE_BYTES
+      const offsets = width === size ? [0] : [0, Math.floor((size - width) / 2), size - width]
+      const a = Buffer.allocUnsafe(width)
+      const b = Buffer.allocUnsafe(width)
+      for (const offset of offsets) {
+        const [left, right] = await Promise.allSettled([
+          src.read(a, 0, width, offset), dst.read(b, 0, width, offset)
+        ])
+        if (left.status === 'rejected' || right.status === 'rejected' ||
+            left.value.bytesRead !== width || right.value.bytesRead !== width || !a.equals(b)) return false
+      }
+      return true
+    } finally {
+      await dst.close()
+    }
+  } finally {
+    await src.close()
+  }
+}
+
+async function verifyProbes(source: string, target: string, parts: RuntimePayloadPart[]): Promise<void> {
+  for (const part of parts) {
+    const rel = partProbe(part)
+    const matches = await matchingProbe(join(source, rel), join(target, rel)).catch(() => false)
+    if (!matches) throw new Error(`运行时关键文件缺失或内容不匹配：${rel}`)
+  }
+}
+
+async function verifyCopiedSizes(staging: string, entries: PlannedEntry[]): Promise<void> {
+  const files = entries.filter((entry) => entry.kind === 'file')
+  for (let start = 0; start < files.length; start += VERIFY_BATCH) {
+    const batch = await Promise.allSettled(files.slice(start, start + VERIFY_BATCH).map(async ({ rel, size }) => {
+      const info = await lstat(join(staging, rel))
+      if (!info.isFile() || info.size !== size) throw new Error(`复制后文件大小或类型不匹配：${rel}`)
+    }))
+    for (const result of batch) if (result.status === 'rejected') throw result.reason
+  }
 }
 
 /* ------------------------------------------------------------------ *
@@ -319,10 +355,14 @@ async function readMarker(dir: string): Promise<{ manifest: RuntimeManifest | nu
  */
 const INSPECT_TTL_MS = 4_000
 let inspectCache: { at: number; key: string; value: RuntimeSourceInfo } | null = null
+const inspecting = new Map<string, Promise<RuntimeSourceInfo>>()
+let inspectEpoch = 0
 
 /** 清掉缓存（补全成功、或环境变了之后必须调，否则界面还拿着旧结论） */
 export function invalidateInspect(): void {
+  inspectEpoch++
   inspectCache = null
+  inspecting.clear()
 }
 
 export async function inspectRuntimeSource(opts?: { deep?: boolean }): Promise<RuntimeSourceInfo> {
@@ -331,9 +371,17 @@ export async function inspectRuntimeSource(opts?: { deep?: boolean }): Promise<R
   if (inspectCache && inspectCache.key === key && Date.now() - inspectCache.at < INSPECT_TTL_MS) {
     return inspectCache.value
   }
-  const value = await inspectRuntimeSourceUncached(opts)
-  inspectCache = { at: Date.now(), key, value }
-  return value
+  const existing = inspecting.get(key)
+  if (existing) return existing
+  const epoch = inspectEpoch
+  const pending = inspectRuntimeSourceUncached(opts).then((value) => {
+    if (epoch === inspectEpoch) inspectCache = { at: Date.now(), key, value }
+    return value
+  }).finally(() => {
+    if (inspecting.get(key) === pending) inspecting.delete(key)
+  })
+  inspecting.set(key, pending)
+  return pending
 }
 
 async function inspectRuntimeSourceUncached(opts?: { deep?: boolean }): Promise<RuntimeSourceInfo> {
@@ -396,7 +444,13 @@ async function inspectRuntimeSourceUncached(opts?: { deep?: boolean }): Promise<
       continue
     }
 
-    const plan = await planCopy(cand.dir, ALL_PARTS)
+    let plan: Plan
+    try {
+      plan = await planCopy(cand.dir, ALL_PARTS)
+    } catch (error) {
+      firstProblem ??= `无法读取完整运行时目录：${errText(error)}`
+      continue
+    }
     if (plan.totalFiles === 0) {
       firstProblem ??= `${cand.dir} 里没找到可拷的文件`
       continue
@@ -407,12 +461,17 @@ async function inspectRuntimeSourceUncached(opts?: { deep?: boolean }): Promise<
      *   b) 只有我们留的记号、但版本一致 —— 我们上次只拷了部分载荷 */
     let upToDate = false
     const targetManifest = await readManifest(target)
-    if (sameManifest(targetManifest.manifest, manifest)) {
-      upToDate = true
-    } else {
-      const marker = await readMarker(target)
-      if (marker && sameManifest(marker.manifest, manifest) && ALL_PARTS.every((p) => marker.parts.includes(p))) {
-        upToDate = true
+    const marker = targetManifest.manifest ? null : await readMarker(target)
+    if (sameManifest(targetManifest.manifest, manifest) ||
+        (marker && sameManifest(marker.manifest, manifest) && ALL_PARTS.every((p) => marker.parts.includes(p)))) {
+      try {
+        const existing = await lstat(target)
+        if (existing.isDirectory() && !existing.isSymbolicLink()) {
+          await verifyProbes(cand.dir, target, ALL_PARTS)
+          upToDate = true
+        }
+      } catch {
+        // 清单相同也不能掩盖目标里的关键文件丢失或损坏。
       }
     }
 
@@ -444,9 +503,6 @@ async function inspectRuntimeSourceUncached(opts?: { deep?: boolean }): Promise<
 /** 并发闸门：同一时刻只允许一次补全（用户连点两下不该拷两份） */
 let inflight: Promise<ProvisionResult> | null = null
 
-export function provisionInFlight(): boolean {
-  return inflight !== null
-}
 
 /**
  * 把载荷拷进 <DSH_HOME>/dsh-runtimes/dsh-primary-runtime。
@@ -456,8 +512,7 @@ export function provisionInFlight(): boolean {
  *   2. 在**同一个父目录**下建临时目录（跨盘 rename 会失败，所以必须同父）
  *   3. 逐个拷（带进度）
  *   4. 校验每块载荷的关键文件
- *   5. `rm 旧的 .previous` → `rename 目标 → .previous` → `rename 临时 → 目标`
- *      （第二步失败就把 .previous 换回来）→ `rm .previous`
+ *   5. 旧目标移到临时备份 → staging 改名为目标；失败时换回旧目标
  */
 export async function provisionRuntime(opts?: {
   parts?: RuntimePayloadPart[]
@@ -478,7 +533,7 @@ async function runProvision(opts?: {
   onProgress?: (p: ProvisionProgress) => void
 }): Promise<ProvisionResult> {
   const started = Date.now()
-  const parts = opts?.parts && opts.parts.length > 0 ? opts.parts : ALL_PARTS
+  const parts = opts?.parts?.length ? ALL_PARTS.filter((part) => opts.parts?.includes(part)) : ALL_PARTS
   const emit = (p: ProvisionProgress): void => {
     try {
       opts?.onProgress?.(p)
@@ -524,9 +579,13 @@ async function runProvision(opts?: {
     message: `正在清点要拷的文件…（约 ${mb(info.total.bytes)}）`
   })
 
-  const plan = await planCopy(info.dir, parts)
-  if (plan.totalFiles === 0) {
-    const message = '源目录里没找到可拷的文件'
+  let plan: Plan
+  try {
+    if (!parts.length) throw new Error('没有选择可复制的运行时组件')
+    plan = await planCopy(info.dir, parts)
+    if (!plan.totalFiles) throw new Error('源目录里没找到可拷的文件')
+  } catch (error) {
+    const message = `无法准备运行时副本：${errText(error)}`
     diag('provision', message)
     emit({ phase: 'fail', copiedBytes: 0, totalBytes: 0, copiedFiles: 0, totalFiles: 0, current: null, message })
     return { ok: false, message, root: null, copied: false, bytes: 0, files: 0, ms: Date.now() - started, error: message }
@@ -562,7 +621,6 @@ async function runProvision(opts?: {
       if (entry.kind !== 'file') continue
       const src = join(info.dir, entry.rel)
       const dst = join(staging, entry.rel)
-      await mkdir(dirname(dst), { recursive: true })
       await copyFile(src, dst)
       copiedBytes += entry.size
       copiedFiles += 1
@@ -601,7 +659,6 @@ async function runProvision(opts?: {
         at: Date.now(),
         note: '这份运行时是 DSH 插件台补的，只含指定载荷；DSH 桌面端下次启动会补齐其余部分'
       }
-      const { writeFile } = await import('node:fs/promises')
       await writeFile(join(staging, MARKER), JSON.stringify(marker, null, 2), 'utf8')
     }
 
@@ -615,15 +672,10 @@ async function runProvision(opts?: {
       message: '正在校验拷完的文件…'
     })
 
-    for (const part of parts) {
-      const probe = join(staging, partProbe(part))
-      let ok = false
-      try {
-        ok = (await stat(probe)).isFile()
-      } catch {
-        ok = false
-      }
-      if (!ok) throw new Error(`校验没过：缺 ${partProbe(part)}`)
+    await verifyCopiedSizes(staging, plan.entries)
+    await verifyProbes(info.dir, staging, parts)
+    if (allParts && !(await matchingProbe(join(info.dir, RUNTIME_JSON), join(staging, RUNTIME_JSON)))) {
+      throw new Error(`复制后 ${RUNTIME_JSON} 内容不匹配`)
     }
 
     emit({
@@ -700,23 +752,18 @@ async function runProvision(opts?: {
 /**
  * 把 staging 换成目标目录，失败则回滚。
  *
- * 顺序是官方那一套，一个都不能省：
- *   rm 旧 .previous → 目标存在则 rename 目标→.previous → rename staging→目标
- *   → 失败则 rename .previous→目标（把用户原来的那份换回来）→ 成功后 rm .previous
- *
- * 为什么不直接 `rm 目标 && rename staging 目标`：中间那一步如果崩了/断电了，
- * 用户就既没有新运行时也没有旧的。留一份 .previous 至少能手工救。
+ * 备份目录改用本次 staging 的唯一名称，不覆盖上次异常残留。
+ * 旧目标存在时先留备份；新目录就位失败时尝试恢复，成功后再清备份。
  */
 async function swapInto(staging: string, target: string): Promise<void> {
-  const previous = `${target}.previous`
-  await rm(previous, { recursive: true, force: true })
+  const previous = `${staging}.previous`
 
   /* 目标不能是符号链接：顺着链接 rename 会把用户的别处目录换掉，
    * 而且我们事后无法判断到底动了哪（官方 exists() 里也是这么挡的）。 */
   let replacing = false
   try {
     const info = await lstat(target)
-    if (info.isSymbolicLink()) throw new Error(`目标是个符号链接，不敢动它：${target}`)
+    if (!info.isDirectory() || info.isSymbolicLink()) throw new Error(`目标不是普通目录，不会替换：${target}`)
     replacing = true
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
@@ -730,12 +777,18 @@ async function swapInto(staging: string, target: string): Promise<void> {
       try {
         await rename(previous, target)
       } catch {
-        /* 回滚也失败：至少 .previous 还在，日志里能指路 */
+        throw new Error(`安装和恢复都失败。旧运行时仍在 ${previous}；安装错误：${errText(err)}`)
       }
     }
     throw err
   }
-  await rm(previous, { recursive: true, force: true })
+  if (replacing) {
+    try {
+      await rm(previous, { recursive: true, force: true })
+    } catch (error) {
+      diag('provision', `运行时已替换，但清理旧副本失败：${previous} · ${errText(error)}`)
+    }
+  }
 }
 
 /* ------------------------------------------------------------------ *

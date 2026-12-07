@@ -6,7 +6,7 @@
  */
 
 import { useState, type ReactNode } from 'react'
-import { ArrowDownToLine, ArrowRight, ChevronDown, FolderOpen, Trash2, X } from 'lucide-react'
+import { ArrowDownToLine, ArrowRight, ChevronDown, FolderOpen, Lock, RotateCcw, Trash2, X } from 'lucide-react'
 import type { PluginRecord, VersionOption } from '../../../shared/types'
 import { describeSource, describeUpdateKind, formatBytes, formatDateTime, formatRelativeTime, orDash } from '../lib/format'
 import { descFromCatalog, pluginDesc } from '../lib/desc'
@@ -64,6 +64,7 @@ export function PluginDetail() {
    * - link / file / workspace：本地目录，没有版本列表，按钮直接不出现。
    */
   const canPickVersion = rec.sourceKind === 'npm' || rec.sourceKind === 'git' || rec.sourceKind === 'tarball'
+  const canHold = rec.updateHeld || (rec.installed && !rec.builtin && rec.sourceKind !== 'link' && rec.sourceKind !== 'workspace')
   const pickerInput = rec.sourceKind === 'npm' ? rec.name : (rec.spec || rec.name)
 
   return (
@@ -75,6 +76,7 @@ export function PluginDetail() {
           <div className="detail__meta">
             <span>{rec.builtin ? '官方内置' : source.label}</span>
             <span className={`row-status row-status--${status.tone}`}>{status.label}</span>
+            {rec.updateHeld ? <span className="row-status">批量已锁定</span> : null}
           </div>
         </div>
         <button type="button" className="icon-btn detail__close" onClick={() => actions.select(null)}
@@ -267,6 +269,12 @@ export function PluginDetail() {
             <ArrowDownToLine size={15} /> 更新到 {orDash(rec.latestVersion)}
           </button>
         ) : null}
+        {rec.rollback ? (
+          <button type="button" className="btn btn--sm detail__action--stack" disabled={busy}
+            onClick={() => actions.rollbackOne(rec)}>
+            <RotateCcw size={14} aria-hidden="true" /> 回退到 {rec.rollback.version}
+          </button>
+        ) : null}
         {!rec.installed ? (
           <button
             type="button"
@@ -284,6 +292,13 @@ export function PluginDetail() {
             disabled={busy}
           >
             启用
+          </button>
+        ) : null}
+        {canHold ? (
+          <button type="button" className="btn btn--sm btn--ghost" disabled={busy}
+            title="只影响本工具的批量更新，仍可手动换版本"
+            onClick={() => void actions.toggleUpdateHold(rec)}>
+            <Lock size={13} aria-hidden="true" /> {rec.updateHeld ? '解除更新锁定' : '锁定批量更新'}
           </button>
         ) : null}
         {canPickVersion ? (

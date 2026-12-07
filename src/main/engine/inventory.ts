@@ -21,6 +21,7 @@ import { getDshHome, getProfileDir } from './env'
 import { readConsoleState } from './state'
 import { readPatchDisabledIds } from './patch'
 import { normalizeGitUrl } from './remote'
+import { directorySize } from './directory-size'
 
 /* ------------------------------------------------------------------ *
  * 基础 IO
@@ -158,56 +159,6 @@ export async function listProfiles(): Promise<ProfileSummary[]> {
 }
 
 /* ------------------------------------------------------------------ *
- * 目录体积（deep 模式）
- * ------------------------------------------------------------------ */
-
-const SIZE_FILE_BUDGET = 20000
-const SIZE_TIME_BUDGET_MS = 8000
-
-/**
- * 递归统计目录字节数。
- * - 跳过符号链接（避免 link / 环）
- * - 超过 20000 个条目或 8s 直接返回 null（宁可不报体积，也不卡住 UI）
- */
-function dirSize(root: string): number | null {
-  const deadline = Date.now() + SIZE_TIME_BUDGET_MS
-  let entries = 0
-  let total = 0
-  const stack: string[] = [root]
-  try {
-    while (stack.length) {
-      if (Date.now() > deadline) return null
-      const dir = stack.pop() as string
-      let list: import('node:fs').Dirent[]
-      try {
-        list = readdirSync(dir, { withFileTypes: true })
-      } catch {
-        continue
-      }
-      for (const e of list) {
-        if (++entries > SIZE_FILE_BUDGET) return null
-        const p = join(dir, e.name)
-        if (e.isSymbolicLink()) continue
-        if (e.isDirectory()) {
-          stack.push(p)
-          continue
-        }
-        if (e.isFile()) {
-          try {
-            total += statSync(p).size
-          } catch {
-            /* 单个文件读不到就跳过 */
-          }
-        }
-      }
-    }
-  } catch {
-    return null
-  }
-  return total
-}
-
-/* ------------------------------------------------------------------ *
  * 插件清单
  * ------------------------------------------------------------------ */
 
@@ -265,9 +216,8 @@ function buildRecord(args: {
   bundles: string[]
   disabledMap: Record<string, number | null>
   patchIds: Set<string>
-  deep: boolean
 }): PluginRecord {
-  const { profile, profileDir, name, spec, bundles, disabledMap, patchIds, deep } = args
+  const { profile, profileDir, name, spec, bundles, disabledMap, patchIds } = args
 
   const dir = pkgDir(profileDir, name)
   const sourceKind = safeClassify(spec)
@@ -283,7 +233,7 @@ function buildRecord(args: {
   const hasServer = !!(dsh.bundle || dsh.profile || dsh.plugin || dsh.server)
   const isBundlePackage = !!dsh.bundle
 
-  const disabled = name in disabledMap || (installed && !inBundles && !builtin)
+  const disabled = Object.hasOwn(disabledMap, name) || (installed && !inBundles && !builtin)
 
   let installedAt: number | null = null
   if (installed) {
@@ -293,8 +243,6 @@ function buildRecord(args: {
       installedAt = null
     }
   }
-
-  const sizeBytes = deep && installed ? dirSize(dir) : null
 
   /*
    * 远程出处：顺手从已经读出来的 package.json 里摸一下，零额外 IO。
@@ -351,7 +299,7 @@ function buildRecord(args: {
     removable: !builtin,
 
     depsCount: isPlainObject(pkg?.dependencies) ? Object.keys(pkg?.dependencies as object).length : 0,
-    sizeBytes,
+    sizeBytes: null,
     installedAt,
     path: installed ? dir : null,
 
@@ -365,18 +313,28 @@ function buildRecord(args: {
  * 一个 profile 的完整插件清单。
  *
  * 数据源 = dependencies ∪ dsh.profile.bundles；排序：第三方优先 → inBundles 降序 → name 字典序。
- * 任何一环炸掉都退化成空数组（不外抛）。
+ * 默认尽量给出可用记录；对比视图用 strict 区分空配置与读取失败。
  */
-export async function listPlugins(profile: string, opts?: { deep?: boolean }): Promise<PluginRecord[]> {
+export async function listPlugins(profile: string, opts?: { sizeFor?: string; strict?: boolean }): Promise<PluginRecord[]> {
   const out: PluginRecord[] = []
   try {
-    const deep = opts?.deep === true
     const profileDir = getProfileDir(profile)
     const json = readJsonFile(join(profileDir, 'package.json'))
-    if (!json) return out
+    if (!json) {
+      if (opts?.strict) throw Error('缺少或无法读取 package.json')
+      return out
+    }
 
+    if (opts?.strict && json.dependencies !== undefined &&
+        (!isPlainObject(json.dependencies) || Object.values(json.dependencies).some((spec) => typeof spec !== 'string'))) {
+      throw Error('package.json 中的依赖格式无效')
+    }
     const deps = isPlainObject(json.dependencies) ? (json.dependencies as Record<string, unknown>) : {}
     const rawBundles = isPlainObject(json.dsh) && isPlainObject(json.dsh.profile) ? json.dsh.profile.bundles : null
+    if (opts?.strict && rawBundles != null &&
+        (!Array.isArray(rawBundles) || rawBundles.some((name: unknown) => typeof name !== 'string'))) {
+      throw Error('package.json 中的加载列表格式无效')
+    }
     const bundles = Array.isArray(rawBundles) ? rawBundles.filter((b: unknown): b is string => typeof b === 'string') : []
 
     const state = readConsoleState(profileDir)
@@ -407,18 +365,21 @@ export async function listPlugins(profile: string, opts?: { deep?: boolean }): P
           spec,
           bundles,
           disabledMap: state.disabled,
-          patchIds,
-          deep
+          patchIds
         })
       )
     }
+
+    const selected = opts?.sizeFor ? out.find((rec) => rec.name === opts.sizeFor) : undefined
+    if (selected?.path) selected.sizeBytes = await directorySize(selected.path)
 
     out.sort((a, b) => {
       if (a.builtin !== b.builtin) return a.builtin ? 1 : -1
       if (a.inBundles !== b.inBundles) return a.inBundles ? -1 : 1
       return a.name < b.name ? -1 : a.name > b.name ? 1 : 0
     })
-  } catch {
+  } catch (error) {
+    if (opts?.strict) throw new Error(`无法比较配置 ${profile}：${error instanceof Error ? error.message : String(error)}`)
     return out
   }
   return out

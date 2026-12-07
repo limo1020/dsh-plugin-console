@@ -27,7 +27,7 @@
  *   二、降级后 `mode` 是 `'direct-fallback'`，**不是**伪装成 `'proxy'`；
  *       `effectiveProxy` 变 null，`fellBackAt` 记下掉下去的时刻；
  *   三、状态一变就通过 `onChange` 广播，UI 徽章必须能看出「已回退直连」
- *       （样式见 `renderer/src/styles/net-health.css` 的 `.netbadge--fallback`）；
+ *       （见状态栏的回退状态）；
  *   四、`lastProbe` 永远照实记录（失败也记）。`autoFallback === false` 时探活失败
  *       **不降级**，只把失败摆到 UI 上 —— 「代理连不上，但没自动切」。
  * 也就是说：proxy.ts 那条约束里「不许悄悄裸奔」被完整保留，被改掉的只是
@@ -77,7 +77,7 @@
  *   四、`reason` 只做诊断记录（`debugState().lastEnsureReason`），不参与判定。
  */
 
-import { get as getSettings, onChange as onSettingsChange } from './settings'
+import { get as getSettings, onChange as onSettingsChange, requireUsableProxy } from './settings'
 import { connect } from 'node:net'
 import { activity, safeLogText } from '../activity'
 import { normalizeProxy, testProxy } from './proxy'
@@ -511,9 +511,10 @@ export function probeNow(force = false, full = false): Promise<NetHealth> {
  * 操作开始前调一次：缓存过期（或从没探过）就真探一次，否则直接返回快照。
  *
  * `reason` 只写进诊断字段（`debugState().lastEnsureReason`），不参与判定，
- * 用来在排障时回答「这次探活是谁触发的」。永远 resolve，绝不 reject。
+ * 用来在排障时回答「这次探活是谁触发的」。锁定的代理无法解密且不允许直连时拒绝操作。
  */
 export async function ensureHealthy(reason: string, verifyTunnel = false): Promise<NetHealth> {
+  requireUsableProxy()
   lastEnsureReason = typeof reason === 'string' && reason !== '' ? reason : null
   try {
     sync()

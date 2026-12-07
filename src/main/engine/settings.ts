@@ -6,17 +6,19 @@
  *
  * 设计要点：
  * - 全程同步 + 内存缓存；读取失败 / 文件不存在一律退回 DEFAULT_SETTINGS。
- * - 写入失败静默兜底：绝不把异常抛到 IPC 层，内存值照常生效（UI 乐观更新）。
+ * - 原子落盘成功后才更新缓存；带凭据的代理只用系统密钥存储加密后保存。
  * - 本模块不 import env.ts，避免与 env → settings 形成循环依赖。
  */
 
-import { app } from 'electron'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { app, safeStorage } from 'electron'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 
 import type { AppSettings, ThemeSpec } from '../../shared/types'
 import { DEFAULT_SETTINGS } from '../../shared/ipc'
+import { activity } from '../activity'
 
 /* ------------------------------------------------------------------ *
  * 路径
@@ -207,52 +209,112 @@ function cloneSettings(s: AppSettings): AppSettings {
  * ------------------------------------------------------------------ */
 
 let cache: AppSettings | null = null
+let lockedProxy: string | null = null
+let readError = false
+
+function canEncrypt(): boolean {
+  return safeStorage.isEncryptionAvailable() &&
+    (process.platform !== 'linux' || !['basic_text', 'unknown'].includes(safeStorage.getSelectedStorageBackend()))
+}
+
+function hasProxyCredentials(proxy: string | null): proxy is string {
+  if (!proxy) return false
+  const authority = proxy.trim().replace(/^[a-z][a-z0-9+._-]*:\/\//i, '').split(/[/?#]/, 1)[0] ?? ''
+  return authority.lastIndexOf('@') > 0
+}
 
 function readFromDisk(): AppSettings {
   const p = getSettingsPath()
+  let parsed: unknown
   try {
-    if (!existsSync(p)) return cloneSettings({ ...DEFAULT_SETTINGS })
     const text = readFileSync(p, 'utf8')
-    if (!text.trim()) return cloneSettings({ ...DEFAULT_SETTINGS })
-    return normalize(JSON.parse(text))
-  } catch {
-    return cloneSettings({ ...DEFAULT_SETTINGS })
+    if (!text.trim()) return cloneSettings(DEFAULT_SETTINGS)
+    parsed = JSON.parse(text)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      readError = true
+      activity('app', 'warn', '无法读取设置文件，原文件没有改动')
+    }
+    return cloneSettings(DEFAULT_SETTINGS)
   }
+  if (!isPlainObject(parsed)) {
+    readError = true
+    activity('app', 'warn', '设置文件格式无效，原文件没有改动')
+    return cloneSettings(DEFAULT_SETTINGS)
+  }
+  const encrypted = parsed.encryptedProxy
+  if (encrypted !== undefined && (typeof encrypted !== 'string' || !encrypted.trim())) {
+    readError = true
+    activity('app', 'warn', '已保存的代理凭据格式无效，保持原设置文件且暂停网络操作')
+    return normalize({ ...parsed, proxy: null })
+  }
+  if (typeof encrypted === 'string') {
+    try {
+      if (!canEncrypt()) throw new Error()
+      const proxy = safeStorage.decryptString(Buffer.from(encrypted, 'base64'))
+      if (!hasProxyCredentials(proxy)) throw new Error()
+      return normalize({ ...parsed, proxy })
+    } catch {
+      lockedProxy = encrypted
+      const fallback = normalize({ ...parsed, proxy: null })
+      activity('app', 'warn', '无法解锁已保存的代理凭据，原凭据保留；请在原系统账号打开或重新输入', {
+        detail: fallback.autoFallback ? '当前允许回退直连' : '未允许回退直连，网络操作已阻止'
+      })
+      return fallback
+    }
+  }
+  const settings = normalize(parsed)
+  if (hasProxyCredentials(settings.proxy)) {
+    try {
+      // 只在成功替换文件时迁移，失败时保留原文件与会话配置。
+      persist(settings)
+    } catch {
+      activity('app', 'warn', '旧代理凭据未能迁移到系统加密存储，原设置文件保留')
+    }
+  }
+  return settings
 }
 
-/** 同步读取设置（带缓存，只在首次 / set 后重新读盘） */
+/** 同步读取设置，只在首次读取磁盘。 */
 export function get(): AppSettings {
-  if (cache) return cache
-  cache = readFromDisk()
+  if (!cache) cache = readFromDisk()
   return cache
 }
 
-/* ------------------------------------------------------------------ *
- * 写
- * ------------------------------------------------------------------ */
+/** 无法解锁代理且禁止回退时，需要网络的操作必须停止。 */
+export function requireUsableProxy(): void {
+  const settings = get()
+  if (readError) throw new Error('无法读取现有设置，未尝试直连。请先修复设置文件并重启。')
+  if (lockedProxy && !settings.autoFallback) {
+    throw new Error('代理凭据无法解锁，且未允许直连回退。请在原系统账号打开或重新输入代理。')
+  }
+}
 
-function persist(s: AppSettings): void {
+function persist(s: AppSettings, preservedProxy: string | null = null): void {
   const p = getSettingsPath()
+  const body: AppSettings & { encryptedProxy?: string } = { ...s }
+  if (preservedProxy) {
+    body.encryptedProxy = preservedProxy
+    body.proxy = null
+  } else if (hasProxyCredentials(s.proxy)) {
+    try {
+      if (!canEncrypt()) throw new Error()
+      body.encryptedProxy = safeStorage.encryptString(s.proxy).toString('base64')
+      body.proxy = null
+    } catch {
+      throw new Error('系统加密存储不可用，未保存带凭据的代理设置')
+    }
+  }
+  const tmp = `${p}.${randomUUID()}.tmp`
   try {
     mkdirSync(dirname(p), { recursive: true })
-  } catch {
-    /* 目录建不出来下面写盘也会失败，安静兜底 */
-  }
-  const body = JSON.stringify(s, null, 2)
-  try {
-    const tmp = `${p}.tmp`
-    writeFileSync(tmp, body, 'utf8')
-    try {
-      renameSync(tmp, p)
-    } catch {
-      writeFileSync(p, body, 'utf8')
-    }
-  } catch {
-    try {
-      writeFileSync(p, body, 'utf8')
-    } catch {
-      /* 静默兜底：写不动就算了，内存值已经生效 */
-    }
+    writeFileSync(tmp, JSON.stringify(body, null, 2), { encoding: 'utf8', flag: 'wx', mode: 0o600, flush: true })
+    renameSync(tmp, p)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    throw new Error(`保存设置失败${code ? `（${code}）` : ''}，旧设置未更改`)
+  } finally {
+    try { rmSync(tmp, { force: true }) } catch { /* 保持原来的保存结果 */ }
   }
 }
 
@@ -268,13 +330,20 @@ function emit(s: AppSettings): void {
   }
 }
 
-/** 局部更新设置，返回合并后的完整设置（写盘失败也不抛） */
+/** 保存失败时保留旧文件和内存状态，由调用方显示错误。 */
 export function set(patch: Partial<AppSettings>): AppSettings {
   const base = get()
+  if (readError) throw new Error('无法读取现有设置文件，未覆盖原文件；请先修复该文件并重启')
   const merged: Record<string, unknown> = isPlainObject(patch) ? { ...base, ...patch } : { ...base }
   const next = normalize(merged)
+  // 从另一台机器复制来的密文不能被“未填写代理”的界面状态悄悄覆盖。
+  const preserved = lockedProxy && !next.proxy ? lockedProxy : null
+  if (lockedProxy && !next.proxy && Object.hasOwn(patch, 'proxy')) {
+    throw new Error('旧代理凭据仍被锁定，未清除或覆盖；请重新输入代理地址')
+  }
+  persist(next, preserved)
+  lockedProxy = preserved
   cache = next
-  persist(next)
   emit(next)
   return next
 }

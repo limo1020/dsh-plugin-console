@@ -603,10 +603,8 @@ export function testProxy(input: string): Promise<ProxyTestResult> {
         tunnel = tlsConnect({
           socket,
           servername: TARGET_HOST,
-          /* 故意不校验证书：这条连接的唯一目的是判活，而不少 VPN / 企业代理会做
-             TLS 中间人（自带根证书），打开严格校验会把它们误判成不通。
-             代价是「能握手」不等于「对面是真 npm」，所以活性判据另加状态码白名单。 */
-          rejectUnauthorized: false
+          // 隧道连通不等于目标可信；只有 TLS 验证通过才发探测请求。
+          rejectUnauthorized: true
         })
       } catch (err) {
         try {
@@ -708,7 +706,9 @@ export function testProxy(input: string): Promise<ProxyTestResult> {
           ok: false,
           latencyMs: null,
           status: null,
-          error: explain(err, '隧道建立成功，但 HTTPS 握手 / 请求失败', proxyHost, proxyPort),
+          error: /CERT|SELF_SIGNED|VERIFY_LEAF|ISSUER/.test(codeOf(err))
+            ? '代理隧道已建立，但目标证书不受信任；请检查系统信任链。'
+            : explain(err, '隧道建立成功，但 HTTPS 握手 / 请求失败', proxyHost, proxyPort),
           needDirect: true
         })
       })

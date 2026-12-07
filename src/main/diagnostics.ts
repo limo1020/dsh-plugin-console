@@ -21,7 +21,7 @@
 
 import { app } from 'electron'
 import { appendFileSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { execFile } from 'node:child_process'
 
 /** 单文件上限：1MB。超了直接重开，不做轮转。 */
@@ -147,15 +147,4 @@ export function installDiagnostics(): void {
   app.on('quit', (_e, code) => diag('quit', `退出完成，code=${code}`))
 
   diag('boot', '诊断钩子已安装')
-}
-
-/** 给其它模块用的便捷入口：窗口的创建/关闭/隐藏也值得记一笔 */
-export function diagPath(): string | null {
-  return resolveLogPath()
-}
-
-/** 日志文件所在目录（设置面板里要能一键打开它） */
-export function diagDir(): string | null {
-  const p = resolveLogPath()
-  return p ? dirname(p) : null
 }

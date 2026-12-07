@@ -1,14 +1,16 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDownToLine, ChevronRight, Copy, FolderOpen, Search } from 'lucide-react'
-import type { ActivityEntry, ActivityLevel, ActivitySource } from '../../../shared/types'
+import { ArrowDownToLine, ChevronRight, CircleCheck, CircleX, Copy, FolderOpen, Info, Search, TriangleAlert } from 'lucide-react'
+import type { ActivityEntry, ActivitySource } from '../../../shared/types'
 import { api, toMessage } from '../api'
+import { displayLogLevel, LOG_LEVEL_LABELS, type LogLevel } from '../lib/log-level'
 import { useConsole } from '../lib/store'
 import '../styles/logdrawer.css'
 
 const SOURCES: Record<ActivitySource, string> = {
   app: '应用', environment: '环境', network: '网络', updates: '版本检查', operations: '插件操作'
 }
-const LEVELS: Record<ActivityLevel, string> = { info: '信息', warn: '提醒', error: '错误' }
+const LEVEL_ICONS = { error: CircleX, warn: TriangleAlert, success: CircleCheck, info: Info }
+const levelOrder = ['error', 'warn', 'success', 'info'] as const
 const clock = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3, hour12: false
 })
@@ -24,7 +26,7 @@ export function LogDrawer() {
   const { state, actions } = useConsole()
   const [entries, setEntries] = useState<ActivityEntry[]>([])
   const [source, setSource] = useState<ActivitySource | ''>('')
-  const [level, setLevel] = useState<ActivityLevel | ''>('')
+  const [level, setLevel] = useState<LogLevel | ''>('')
   const [query, setQuery] = useState('')
   const [follow, setFollow] = useState(true)
   const [ready, setReady] = useState(false)
@@ -47,9 +49,14 @@ export function LogDrawer() {
 
   const visible = useMemo(() => {
     const text = query.trim().toLowerCase()
-    return entries.filter((entry) => entry.at > hiddenThrough &&
-      (!source || entry.source === source) && (!level || entry.level === level) &&
-      (!text || [entry.message, entry.detail, entry.runId].some((field) => field?.toLowerCase().includes(text))))
+    const rows: { entry: ActivityEntry; displayLevel: LogLevel }[] = []
+    for (const entry of entries) {
+      if (entry.at <= hiddenThrough || (source && entry.source !== source) ||
+        (text && ![entry.message, entry.detail, entry.runId].some((field) => field?.toLowerCase().includes(text)))) continue
+      const displayLevel = displayLogLevel(entry)
+      if (!level || level === displayLevel) rows.push({ entry, displayLevel })
+    }
+    return rows
   }, [entries, source, level, query, hiddenThrough])
 
   useLayoutEffect(() => {
@@ -58,8 +65,8 @@ export function LogDrawer() {
   }, [follow, visible])
 
   const copy = async () => {
-    const text = visible.map((entry) => [
-      `${date.format(entry.at)} ${clock.format(entry.at)}  [${LEVELS[entry.level]}] [${SOURCES[entry.source]}] ${entry.message}`,
+    const text = visible.map(({ entry, displayLevel }) => [
+      `${date.format(entry.at)} ${clock.format(entry.at)}  [${LOG_LEVEL_LABELS[displayLevel]}] [${SOURCES[entry.source]}] ${entry.message}`,
       entry.runId ? `任务 ${entry.runId}` : undefined,
       entry.detail
     ].filter(Boolean).join('\n')).join('\n\n')
@@ -90,7 +97,7 @@ export function LogDrawer() {
       </header>
       <div className="activity-tools activity-filters">
         <label className="activity-search">
-          <Search size={15} />
+          <Search size={15} aria-hidden="true" />
           <input type="search" value={query} onChange={(event) => setQuery(event.target.value)}
             aria-label="搜索日志" placeholder="搜索日志" />
         </label>
@@ -100,9 +107,9 @@ export function LogDrawer() {
           {Object.entries(SOURCES).map(([key, value]) => <option value={key} key={key}>{value}</option>)}
         </select>
         <select className="input" aria-label="日志级别" value={level}
-          onChange={(event) => setLevel(event.target.value as ActivityLevel | '')}>
+          onChange={(event) => setLevel(event.target.value as LogLevel | '')}>
           <option value="">所有级别</option>
-          {Object.entries(LEVELS).map(([key, value]) => <option value={key} key={key}>{value}</option>)}
+          {levelOrder.map((key) => <option value={key} key={key}>{LOG_LEVEL_LABELS[key]}</option>)}
         </select>
       </div>
       <div className="activity-table" ref={scrollBox} tabIndex={0} aria-label="事件列表" onScroll={() => {
@@ -110,24 +117,32 @@ export function LogDrawer() {
         if (box && box.scrollHeight - box.scrollTop - box.clientHeight > 24) setFollow(false)
       }}>
         <div className="activity-head activity-grid"><span>时间</span><span>来源</span><span>级别</span><span>事件</span></div>
-        {visible.map((entry) => <details key={entry.id} className="activity-event">
-          <summary className="activity-grid" onClick={() => setFollow(false)}>
-            <time className="mono" dateTime={new Date(entry.at).toISOString()} title={date.format(entry.at)}>{clock.format(entry.at)}</time>
-            <span>{SOURCES[entry.source]}</span>
-            <span className={`activity-level activity-level--${entry.level}`}>{LEVELS[entry.level]}</span>
-            <span className="activity-message"><span>{entry.message}</span><ChevronRight size={14} aria-hidden="true" /></span>
-          </summary>
-          <div className="activity-detail selectable">
-            <div className="activity-detail__meta mono">{date.format(entry.at)} {clock.format(entry.at)}
-              {entry.runId ? ` · 任务 ${entry.runId}` : ''}</div>
-            {entry.detail ? <pre>{entry.detail}</pre> : null}
-          </div>
-        </details>)}
+        {visible.map(({ entry, displayLevel }) => {
+          const LevelIcon = LEVEL_ICONS[displayLevel]
+          return (
+            <details key={entry.id} className={`activity-event activity-event--${displayLevel}`}>
+              <summary className="activity-grid" onClick={() => setFollow(false)}>
+                <time className="mono" dateTime={new Date(entry.at).toISOString()} title={date.format(entry.at)}>{clock.format(entry.at)}</time>
+                <span className="activity-source">{SOURCES[entry.source]}</span>
+                <span className="activity-level">
+                  <LevelIcon size={14} strokeWidth={1.75} aria-hidden="true" />
+                  {LOG_LEVEL_LABELS[displayLevel]}
+                </span>
+                <span className="activity-message"><span>{entry.message}</span><ChevronRight size={14} aria-hidden="true" /></span>
+              </summary>
+              <div className="activity-detail selectable">
+                <div className="activity-detail__meta mono">{date.format(entry.at)} {clock.format(entry.at)}
+                  {entry.runId ? ` · 任务 ${entry.runId}` : ''}</div>
+                {entry.detail ? <pre>{entry.detail}</pre> : null}
+              </div>
+            </details>
+          )
+        })}
         {ready && !visible.length ? <p className="activity-empty">{error || '没有匹配的日志'}</p> : null}
       </div>
       <footer className="activity-foot">
         <button type="button" className="btn btn--sm btn--ghost" onClick={() => setFollow(true)} disabled={follow}>
-          <ArrowDownToLine size={14} /> 跟随最新
+          <ArrowDownToLine size={14} aria-hidden="true" /> {follow ? '正在跟随' : '跟随最新'}
         </button>
         {hiddenThrough ? <button type="button" className="link-btn" onClick={() => setHiddenThrough(0)}>显示历史</button> :
           <button type="button" className="link-btn" disabled={!entries.length} onClick={() => setHiddenThrough(Date.now())}

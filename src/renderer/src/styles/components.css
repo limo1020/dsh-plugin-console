@@ -399,6 +399,17 @@
   overflow: hidden;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="off"], [data-motion="reduced"]) .dialog--confirm {
+    animation: confirm-enter var(--dur-base) var(--ease-out);
+  }
+}
+
+@keyframes confirm-enter {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
 .dialog--confirm {
   width: 452px;
 }
@@ -1026,3 +1037,21 @@
   font-size: var(--fs-xs);
 }
 
+
+/* Preview and verified results share the same scrollable confirmation body. */
+.update-review {
+  margin: 12px 0;
+  padding: 0;
+  list-style: none;
+  border-block: 1px solid var(--border);
+}
+.update-review__item { padding-block: 9px; }
+.update-review__item + .update-review__item { border-top: 1px solid var(--border-soft); }
+.update-review__heading, .update-review__versions { display: flex; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; }
+.update-review__heading { justify-content: space-between; }
+.update-review__heading strong, .update-review__detail { overflow-wrap: anywhere; }
+.update-review__status, .update-review__versions, .update-review__detail { color: var(--fg-2); font-size: 12px; }
+.update-review__status[data-status="failed"] { color: var(--danger); }
+.update-review__status[data-status="unverified"] { color: var(--warn); }
+.update-review__versions, .update-review__detail { margin-top: 4px; }
+.update-review__versions code { font-family: var(--font-mono); color: var(--fg-0); overflow-wrap: anywhere; }

@@ -62,15 +62,6 @@ export function missingEnvParts(runtime: RuntimeInfo | null | undefined): EnvGap
   return gaps
 }
 
-/**
- * 安装目录缺不缺 —— 单独一个判据，给「启动 / 退出 DSH」那块用。
- *
- * 与 `missingEnvParts()` 分开，是因为两者的后果完全不同：缺 node/pnpm 是装不了插件，
- * 缺安装目录只是按不了「启动 DSH」那个按钮。混在一起就会把小事升级成整屏红卡。
- */
-export function missingInstallRoot(runtime: RuntimeInfo | null | undefined): boolean {
-  return !runtime?.installRoot
-}
 
 /* ------------------------------------------------------------------ *
  * 二、三道通道的安全取用

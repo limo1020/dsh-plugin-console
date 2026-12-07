@@ -110,6 +110,10 @@ export interface PluginRecord {
 
   /** node_modules 里是否真的存在 */
   installed: boolean
+  /** Restorable version from a verified update in this profile. */
+  rollback?: { id: string; version: string }
+  /** Excluded from bulk updates in this console; version checks and explicit updates still work. */
+  updateHeld?: boolean
   /** 实际安装版本（node_modules/<name>/package.json 的 version）；link 类型为 null */
   version: string | null
   /** spec 里声明的版本约束（link/file 为 null） */
@@ -258,8 +262,8 @@ export interface InstallPreview {
   resolvedVersion: string | null
   /** 远端描述 */
   resolvedDescription: string | null
-  /** 该包是否声明了 dsh 插件字段 —— 决定它能不能进 bundles */
-  isDshPlugin: boolean
+  /** null 表示没有请求版本的 DSH 元数据，安装后才知道。 */
+  isDshPlugin: boolean | null
   /** 已经装过了？（同名包） */
   alreadyInstalled: string | null
   /** 预检告警（比如「这个包看起来不是 DSH 插件，装上但不会加载」） */
@@ -278,6 +282,9 @@ export type OpKind =
   | 'uninstall'
   | 'update'
   | 'update-all'
+  | 'rollback'
+  | 'hold-update'
+  | 'unhold-update'
   | 'enable'
   | 'disable'
   | 'repair'
@@ -319,6 +326,8 @@ export interface OpRequest {
   spec?: string
   /** 修复失效链接时，所选目录需包含同名包。 */
   expectedName?: string
+  /** An opaque checkpoint ID, revalidated in the main process before writing. */
+  rollbackId?: string
 }
 
 export interface OpLogLine {
@@ -355,6 +364,15 @@ export interface OpChange {
   action: 'added' | 'removed' | 'updated' | 'bundled' | 'unbundled' | 'unchanged'
 }
 
+export interface PluginUpdateOutcome {
+  name: string
+  before: string | null
+  target: string | null
+  actual: string | null
+  status: 'updated' | 'unchanged' | 'failed' | 'cancelled' | 'skipped' | 'unverified'
+  detail?: string
+}
+
 export interface OpResult {
   opId: string
   kind: OpKind
@@ -364,6 +382,7 @@ export interface OpResult {
   startedAt: number
   endedAt: number
   changes: OpChange[]
+  updateOutcomes?: PluginUpdateOutcome[]
   message: string
   /** 是否需要重启 DSH 才生效 */
   restartRequired: boolean

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Download, Layers3, Plus, RefreshCw, RotateCw, X } from 'lucide-react'
-import { FILTERS, isUpdateTarget, useConsole } from '../lib/store'
+import { FILTERS, useConsole } from '../lib/store'
+import { isUpdateTarget } from '../lib/plugin-update-actions'
 import { percentOf } from '../lib/format'
 import { EmptyState } from './EmptyState'
 import { GapStrip, loadsAfterRestart } from './GapStrip'

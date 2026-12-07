@@ -8,8 +8,8 @@
 }
 
 @keyframes detail-enter {
-  from { opacity: .65; transform: translateX(5px); }
-  to { opacity: 1; transform: none; }
+  from { opacity: .35; }
+  to { opacity: 1; }
 }
 
 .detail__head { display: flex; flex: none; gap: 10px; align-items: flex-start; padding: 25px 14px 17px 18px; }

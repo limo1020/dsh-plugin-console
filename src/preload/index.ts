@@ -8,7 +8,6 @@ import type {
   DshActionResult,
   DshStatus,
   FontsReadResult,
-  FontsWriteInput,
   FontsWriteResult,
   ManifestExportResult,
   ManifestPreview,
