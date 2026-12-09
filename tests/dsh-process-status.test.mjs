@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { join } from 'node:path'
 import test from 'node:test'
 import ts from 'typescript'
 
@@ -193,7 +194,7 @@ test('same-named candidate from another installation is excluded from managed st
   assert.equal(result.status.running, false)
   assert.deepEqual(result.status.pids, [])
   const script = encodedScript(f.captured[1])
-  assert.match(script, /GetFullPath\('\/dsh\/Harness\.exe'\)/)
+  assert.ok(script.includes(`$expected = [IO.Path]::GetFullPath('${join('/dsh', 'Harness.exe')}')`))
   assert.ok(script.indexOf('$item.Handle') < script.indexOf('$item.MainModule.FileName'))
   assert.ok(script.indexOf('OrdinalIgnoreCase') < script.indexOf('$item.Kill()'))
   assert.match(script, /if \(\$terminate -and \$candidate -in @\([\d,]+\)\) \{ exit 1 \}/)
