@@ -24,7 +24,7 @@
  * fixed inset:0 只等于「主区」，还会被 overflow 裁掉一个角，而不是整窗。
  */
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactElement } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 
 import type { GalleryImage, GalleryProgress, GalleryResult } from '../../../shared/types'
@@ -143,18 +143,16 @@ export function PluginGallery({
   }, [])
 
   /* 打开时把焦点交给预览层本身（Tab 的第一站就在层里） */
-  useEffect(() => {
-    if (open === null) return
-    const timer = window.setTimeout(() => layerRef.current?.focus(), 0)
-    return () => window.clearTimeout(timer)
+  useLayoutEffect(() => {
+    if (open !== null) layerRef.current?.focus({ preventScroll: true })
   }, [open])
 
   /* 关闭后焦点回退到打开它的那张缩略图（键盘用户不会掉到页首） */
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (open !== null) return
     const opener = openerRef.current
     openerRef.current = null
-    opener?.focus()
+    opener?.focus({ preventScroll: true })
   }, [open])
 
   const step = (delta: number): void => {

@@ -21,6 +21,7 @@ import {
 } from 'react'
 
 import { api, toMessage } from '../api'
+import { createDshAction } from './dsh-action'
 import { supportsFailureDiagnosis } from './failure-diagnosis'
 import type { previewUpdateRows } from './update-feedback'
 import { createPluginUpdateActions } from './plugin-update-actions'
@@ -98,7 +99,7 @@ export const FILTERS: FilterMeta[] = [
 /* 日志也是 view：用户原话「日志为什么点开之后还是在已安装，而不是显示日志呢」——
  * 底部抽屉永远盖不住主区，侧栏点「运行日志」就必须把主区换成日志。
  * 与抽屉的另一个区别：view 是互斥的目的地，抽屉是「叠在别人身上的一块」。 */
-export type ViewKey = 'plugins' | 'install' | 'logs' | 'fonts' | 'compare'
+export type ViewKey = 'plugins' | 'install' | 'market' | 'logs' | 'fonts' | 'compare'
 
 export type ToastLevel = 'info' | 'success' | 'warn' | 'error'
 
@@ -320,6 +321,7 @@ type Action =
   | { type: 'filter'; value: FilterKey }
   | { type: 'showBuiltin'; value: boolean }
   | { type: 'view'; value: ViewKey }
+  | { type: 'openPluginLibrary'; updatesOnly: boolean }
   | { type: 'select'; id: string | null }
   | { type: 'picks'; value: string[] }
   | { type: 'checkStart'; total: number; automatic: boolean }
@@ -535,7 +537,7 @@ function manifestFailureDetail(result: OpResult): string | null {
     .join('\n')
 }
 
-function reducer(state: ConsoleState, action: Action): ConsoleState {
+export function reducer(state: ConsoleState, action: Action): ConsoleState {
   switch (action.type) {
     case 'ready':
       return { ...state, ready: true, fatal: null }
@@ -552,10 +554,16 @@ function reducer(state: ConsoleState, action: Action): ConsoleState {
     case 'profiles':
       return { ...state, profiles: action.value }
 
-    case 'activeProfile':
-      return state.activeProfile === action.name ? state : {
-        ...state, ...action.preferences, activeProfile: action.name, selectedId: null, picks: []
+    case 'activeProfile': {
+      if (state.activeProfile === action.name) return state
+      let filter = action.preferences.filter
+      // The visible library destination survives a profile change; restore the other preferences normally.
+      if (state.view === 'plugins') {
+        if (state.filter === 'updatable') filter = 'updatable'
+        else if (filter === 'updatable') filter = 'all'
       }
+      return { ...state, ...action.preferences, filter, activeProfile: action.name, selectedId: null, picks: [] }
+    }
 
     case 'pluginsStart':
       return { ...state, pluginsLoading: true, pluginsError: null }
@@ -566,13 +574,10 @@ function reducer(state: ConsoleState, action: Action): ConsoleState {
        * 所以在这里缝回来 —— 否则点一次 ⟳刷新 就等于把半分钟的检查成果扔掉，
        * 用户还得再查一遍才知道哪些能更新。 */
       const woven = weaveUpdates(action.value, state.updates, state.activeProfile)
-      const first = state.plugins.length === 0 && !state.selectedId
-        ? woven.plugins.find((plugin) => plugin.installed && !plugin.builtin)?.id ?? null
-        : state.selectedId
       return {
         ...state,
         plugins: woven.plugins,
-        selectedId: woven.plugins.some((plugin) => plugin.id === first) ? first : null,
+        selectedId: woven.plugins.some((plugin) => plugin.id === state.selectedId) ? state.selectedId : null,
         updates: woven.updates,
         pluginsLoading: false,
         pluginsError: null,
@@ -637,8 +642,13 @@ function reducer(state: ConsoleState, action: Action): ConsoleState {
     case 'showBuiltin':
       return { ...state, showBuiltinLayer: action.value }
 
+    case 'openPluginLibrary': {
+      const filter = action.updatesOnly ? 'updatable' : state.filter === 'updatable' ? 'all' : state.filter
+      return state.view === 'plugins' && state.filter === filter ? state : { ...state, view: 'plugins', filter }
+    }
+
     case 'view':
-      return { ...state, view: action.value }
+      return { ...state, view: action.value, selectedId: action.value === 'plugins' ? state.selectedId : null }
 
     case 'select':
       return { ...state, selectedId: action.id }
@@ -757,15 +767,17 @@ export function isLayerHidden(rec: PluginRecord, showBuiltinLayer: boolean): boo
 }
 
 export function countFilters(plugins: PluginRecord[], showBuiltinLayer: boolean): FilterCounts {
-  const listed = plugins.filter((p) => !isLayerHidden(p, showBuiltinLayer))
-  return {
-    all: listed.length,
-    updatable: listed.filter((p) => p.updateAvailable).length,
-    disabled: listed.filter((p) => p.disabled || p.disabledInPatch).length,
-    thirdparty: plugins.filter((p) => !p.builtin).length,
-    builtin: plugins.filter((p) => p.builtin).length,
-    local: listed.filter((p) => isLocalPluginSource(p.sourceKind)).length
+  const counts: FilterCounts = { all: 0, updatable: 0, disabled: 0, thirdparty: 0, builtin: 0, local: 0 }
+  for (const plugin of plugins) {
+    if (plugin.builtin) counts.builtin++
+    else counts.thirdparty++
+    if (isLayerHidden(plugin, showBuiltinLayer)) continue
+    counts.all++
+    if (plugin.updateAvailable) counts.updatable++
+    if (plugin.disabled || plugin.disabledInPatch) counts.disabled++
+    if (isLocalPluginSource(plugin.sourceKind)) counts.local++
   }
+  return counts
 }
 
 function matchSearch(rec: PluginRecord, q: string): boolean {
@@ -898,6 +910,7 @@ export interface ConsoleActions {
   setFilter: (value: FilterKey) => void
   setShowBuiltinLayer: (value: boolean) => void
   setView: (value: ViewKey) => void
+  openPluginLibrary: (updatesOnly: boolean) => void
   select: (id: string | null) => void
   openSettings: () => void
   closeSettings: () => void
@@ -948,6 +961,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const lastLoadedProfile = useRef<string | null>(null)
   const envLoadSeq = useRef(0)
   const runningOp = useRef(false)
+  const restartingDsh = useRef(false)
   const installQueue = useMemo(createLocalInstallQueue, [])
   const mutationSeq = useRef(0)
   const checkingUpdates = useRef(false)
@@ -1322,6 +1336,9 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       if (automatic) markStartup('remoteStart')
       try {
         const map = await api().checkUpdates(profile, names)
+        if (!map || typeof map !== 'object' || Array.isArray(map)) {
+          throw new Error('更新检查返回格式不正确')
+        }
         if (generation !== mutationSeq.current || profile !== stateRef.current.activeProfile) {
           if (automatic) startupCheckStarted.current = false
           return
@@ -1802,62 +1819,52 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     }
   }, [toast])
 
-  const restartDsh = useCallback(async () => {
-    const ok = await askConfirm({
-      title: '重启 DSH',
-      message: '会让 DSH 主进程退出并重新拉起，新的 plugins/bundles 配置才会生效。',
-      bullets: ['正在进行的会话会被中断', '插件台本身不受影响，重启完可以继续操作'],
-      confirmLabel: '重启 DSH',
-      danger: true
-    })
-    if (!ok) return
-    try {
-      const res = await api().restartDsh()
-      toast(res.ok ? 'success' : 'error', res.ok ? '已请求重启 DSH' : '重启失败', res.message)
-    } catch (err) {
-      toast('error', '重启请求失败', toMessage(err))
-    }
-  }, [askConfirm, toast])
-
   /* ----------------------------- DSH 进程 ----------------------------- */
 
-  const startDsh = useCallback(async (): Promise<DshActionResult | null> => {
-    const installRoot = stateRef.current.runtime?.installRoot ?? null
-    const ok = await askConfirm({
+  const runDshAction = useMemo(() => createDshAction(askConfirm, toast, toMessage), [askConfirm, toast])
+
+  const restartDsh = useCallback(async () => {
+    if (runningOp.current || restartingDsh.current) return
+    restartingDsh.current = true
+    try {
+      await runDshAction({
+        confirm: {
+          title: '重启 DSH',
+          message: '会让 DSH 主进程退出并重新拉起，新的 plugins/bundles 配置才会生效。',
+          bullets: ['正在进行的会话会被中断', '插件台本身不受影响，重启完可以继续操作'],
+          confirmLabel: '重启 DSH',
+          danger: true
+        },
+        execute: () => runningOp.current
+          ? Promise.resolve({ ok: false, message: '请等插件操作结束后再重启 DSH' })
+          : api().restartDsh(),
+        success: 'DSH 进程已重新启动', failure: '重启失败', exception: '重启请求失败'
+      })
+    } finally { restartingDsh.current = false }
+  }, [runDshAction])
+
+  const startDsh = useCallback(() => runDshAction({
+    confirm: {
       title: '启动 DSH？',
-      message: `会用 ${installRoot ?? '安装目录'} 下的可执行文件拉起 DSH 桌面端。`,
+      message: `会用 ${stateRef.current.runtime?.installRoot ?? '安装目录'} 下的可执行文件拉起 DSH 桌面端。`,
       notes: ['启动后插件台会继续显示进程状态；装完插件要重启 DSH 才会加载。'],
       confirmLabel: '启动 DSH'
-    })
-    if (!ok) return null
-    try {
-      const res = await api().dshStart()
-      toast(res.ok ? 'success' : 'error', res.ok ? 'DSH 已启动' : '启动 DSH 失败', res.message)
-      return res
-    } catch (err) {
-      toast('error', '启动 DSH 失败', toMessage(err))
-      return null
-    }
-  }, [askConfirm, toast])
+    },
+    execute: () => api().dshStart(),
+    success: 'DSH 已启动', failure: '启动 DSH 失败'
+  }), [runDshAction])
 
-  const stopDsh = useCallback(async (): Promise<DshActionResult | null> => {
-    const ok = await askConfirm({
+  const stopDsh = useCallback(() => runDshAction({
+    confirm: {
       title: '退出 DSH？',
       message: '正在运行的 DSH 会关闭，未保存的会话可能丢失。',
       bullets: ['插件台自己不受影响，之后可以再点「启动 DSH」把它拉起来'],
       confirmLabel: '退出 DSH',
       danger: true
-    })
-    if (!ok) return null
-    try {
-      const res = await api().dshStop()
-      toast(res.ok ? 'success' : 'error', res.ok ? 'DSH 已退出' : '退出 DSH 失败', res.message)
-      return res
-    } catch (err) {
-      toast('error', '退出 DSH 失败', toMessage(err))
-      return null
-    }
-  }, [askConfirm, toast])
+    },
+    execute: () => api().dshStop(),
+    success: 'DSH 已退出', failure: '退出 DSH 失败'
+  }), [runDshAction])
 
   /* ----------------------------- 清单导出 ----------------------------- */
 
@@ -1865,7 +1872,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     const profile =
       stateRef.current.activeProfile ?? stateRef.current.settings?.defaultProfile ?? null
     if (!profile) {
-      toast('warn', '没有可导出的 profile', '先在左侧选一个 profile')
+      toast('warn', '没有可导出的 profile', '先在顶栏选择配置')
       return null
     }
     try {
@@ -1936,6 +1943,8 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     [toast]
   )
 
+  const select = useCallback((id: string | null) => dispatch({ type: 'select', id }), [])
+
   const actions = useMemo<ConsoleActions>(
     () => ({
       refreshEnv,
@@ -1977,7 +1986,8 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       setFilter: (value: FilterKey) => dispatch({ type: 'filter', value }),
       setShowBuiltinLayer: (value: boolean) => dispatch({ type: 'showBuiltin', value }),
       setView: (value: ViewKey) => dispatch({ type: 'view', value }),
-      select: (id: string | null) => dispatch({ type: 'select', id }),
+      openPluginLibrary: (updatesOnly: boolean) => dispatch({ type: 'openPluginLibrary', updatesOnly }),
+      select,
       openSettings: () => dispatch({ type: 'settingsOpen', value: true }),
       closeSettings: () => dispatch({ type: 'settingsOpen', value: false }),
       dismissWarnings: () => dispatch({ type: 'warnDismiss' }),
@@ -2023,6 +2033,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       revealPath,
       openExternal,
       saveSettings,
+      select,
       toast,
       dismissToast,
       askConfirm,

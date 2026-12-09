@@ -4,6 +4,9 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } fr
 import { join } from 'node:path'
 import type { ActivityEntry, ActivityLevel, ActivitySource } from '../shared/types'
 import { isStoredActivityEntry } from './activity-entry'
+import { safeLogText } from './log-redaction'
+
+export { safeLogText } from './log-redaction'
 
 const MAX_ENTRIES = 2000
 const MAX_BYTES = 4 * 1024 * 1024
@@ -17,14 +20,6 @@ let publish: ((entries: ActivityEntry[]) => void) | undefined
 
 function filePath(): string {
   return join(app.getPath('userData'), 'activity.jsonl')
-}
-
-export function safeLogText(text: string): string {
-  return text
-    .replace(/([\w+.-]+:\/\/)[^/\s?#]*@/g, '$1[已隐藏]@')
-    .replace(/([?&](?:[^=&\s]*(?:token|key|signature|credential)|sig|auth|password)=)[^&#\s]+/gi, '$1[已隐藏]')
-    .replace(/((?:_authToken|_auth|password|proxy-authorization|authorization)\s*[:=]\s*)(?:"[^"]*"|(?:basic |bearer )?[^\s,;]+)/gi, '$1[已隐藏]')
-    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|npm_[A-Za-z0-9]{20,})\b/g, '[已隐藏]')
 }
 
 function loadHistory(): ActivityEntry[] {

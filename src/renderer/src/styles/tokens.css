@@ -23,6 +23,14 @@
   --workbench-surface: #1d1d1d;
   --workbench-well: #161616;
   --workbench-elevation: 0 2px 8px #0003;
+  /* Shared geometry for the library overview and market feature. */
+  --overview-min-height: clamp(113px, 25vh, 219px);
+  --overview-radius: 15px;
+  --overview-pad-block: clamp(14px, 3.2vh, 32px);
+  --overview-pad-inline: clamp(17px, 3vw, 40px);
+  --overview-title-size: clamp(24px, 3.45vw, 45px);
+  --overview-copy-gap: 8px;
+  --overview-action-gap: 16px;
   --ok: #aec88e;
   --warn: #e5b26e;
   --danger: #f3a49b;
@@ -203,4 +211,19 @@
   }
 
   :is(.spinner, .progress--indeterminate .progress__fill) { animation: none; }
+}
+
+@media (max-height: 700px) {
+  :root {
+    --overview-min-height: 101px;
+    --overview-pad-block: 13px;
+    --overview-copy-gap: 4px;
+    --overview-action-gap: 7px;
+  }
+}
+@media (max-width: 685px) {
+  :root {
+    --overview-min-height: 116px;
+    --overview-radius: 11px;
+  }
 }

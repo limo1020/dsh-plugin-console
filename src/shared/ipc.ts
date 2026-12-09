@@ -3,6 +3,8 @@
  * main 侧用 CH 注册 handler，preload 侧用 CH 桥接，renderer 侧只认 `window.dsh`。
  */
 
+import type { StartupEvidence } from './startup-evidence'
+import type { StartupReview } from './startup-review'
 import type {
   ActivityEntry,
   AppSettings,
@@ -49,6 +51,9 @@ import type {
 /** 请求-响应型通道（ipcRenderer.invoke） */
 export const CH = {
   activityList: 'api:activity-list',
+  startupPickEvidence: 'api:startup-pick-evidence',
+  startupReview: 'api:startup-review',
+  startupSaveBaseline: 'api:startup-save-baseline',
   activityOpenFolder: 'api:activity-open-folder',
   activityCopy: 'api:activity-copy',
   netHealthGet: 'api:net-health-get',
@@ -154,6 +159,9 @@ export interface ToastPayload {
 /** preload 注入到 window 上的对象形状 */
 export interface DshConsoleApi {
   activityList(): Promise<ActivityEntry[]>
+  startupPickEvidence(profile: string): Promise<StartupEvidence | null>
+  startupReview(profile: string): Promise<StartupReview>
+  startupSaveBaseline(profile: string, fingerprint: string): Promise<StartupReview>
   activityOpenFolder(): Promise<void>
   activityCopy(text: string): Promise<void>
   onActivity(cb: (entries: ActivityEntry[]) => void): () => void

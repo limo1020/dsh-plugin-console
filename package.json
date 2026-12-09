@@ -7,12 +7,14 @@
   "author": "YG",
   "main": "./out/main/index.js",
   "scripts": {
-    "dev": "electron-vite dev",
+    "dev": "node scripts/prepare-bundled-pnpm.mjs && electron-vite dev",
     "build": "electron-vite build",
-    "preview": "electron-vite preview",
+    "preview": "node scripts/prepare-bundled-pnpm.mjs && electron-vite preview",
+    "prepare:bundled-pnpm": "node scripts/prepare-bundled-pnpm.mjs",
+    "check": "node scripts/prepare-bundled-pnpm.mjs && npm run test && npm run typecheck && npm run build",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
-    "dist": "electron-vite build && electron-builder --win --x64 --config electron-builder.yml",
-    "dist:dir": "electron-vite build && electron-builder --win --x64 --dir --config electron-builder.yml",
+    "dist": "node scripts/prepare-bundled-pnpm.mjs && electron-vite build && electron-builder --win --x64 --config electron-builder.yml",
+    "dist:dir": "node scripts/prepare-bundled-pnpm.mjs && electron-vite build && electron-builder --win --x64 --dir --config electron-builder.yml",
     "test": "node --experimental-strip-types --test"
   },
   "devDependencies": {
@@ -24,6 +26,7 @@
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "lucide-react": "^1.88.0",
+    "pnpm-bundled": "npm:pnpm@11.28.5",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "typescript": "^5.9.3",

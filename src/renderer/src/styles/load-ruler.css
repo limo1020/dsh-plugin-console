@@ -1,0 +1,98 @@
+.load-ruler {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+
+.load-ruler__track {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  padding: 4px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-sm);
+  scrollbar-width: thin;
+  background: var(--workbench-well);
+}
+
+.load-ruler__tick {
+  display: grid;
+  flex: 0 0 auto;
+  min-width: 26px;
+  min-height: 34px;
+  align-content: end;
+  justify-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border: 1px solid transparent;
+  border-radius: var(--r-xs);
+  color: var(--fg-2);
+  background: transparent;
+  cursor: pointer;
+}
+
+.load-ruler__tick:hover,
+.load-ruler__tick:focus-visible {
+  border-color: var(--border-strong);
+  color: var(--fg-0);
+  background: var(--bg-hover);
+}
+
+.load-ruler__tick:focus-visible {
+  outline: 1px solid var(--border-focus);
+  outline-offset: -1px;
+}
+
+.load-ruler__mark {
+  width: 4px;
+  height: 10px;
+  border: 1px solid var(--fg-2);
+  border-radius: 1px;
+}
+
+.load-ruler__tick[data-loads="true"] .load-ruler__mark {
+  height: 14px;
+  border-color: var(--fg-1);
+  background: var(--fg-1);
+}
+
+.load-ruler__number,
+.load-ruler__break {
+  font: 10px/12px var(--font-num);
+  white-space: nowrap;
+}
+
+.load-ruler__break {
+  align-self: center;
+  padding-inline: 3px;
+  color: var(--fg-2);
+}
+
+.load-ruler__divider {
+  flex: none;
+  width: 1px;
+  background: var(--border-strong);
+  margin: 3px 2px;
+}
+
+.load-ruler__readout {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+
+.load-ruler__meta {
+  color: var(--fg-2);
+  font-size: var(--fs-xs);
+}
+
+.load-ruler__name {
+  color: var(--fg-0);
+  font: var(--fs-sm)/1.35 var(--font-mono);
+}

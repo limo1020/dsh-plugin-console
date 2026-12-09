@@ -103,9 +103,9 @@ function pushStatus(status: DshStatus): void {
 
 /** status 为 null 表示还没拿到状态（首帧），此时两个启停项都置灰 */
 function buildMenu(status: DshStatus | null): Menu {
-  const known = status !== null
+  const known = status !== null && !status.probeError
   const running = status?.running === true
-  const statusLabel = !known ? 'DSH 状态检测中…' : running ? 'DSH 运行中' : 'DSH 未运行'
+  const statusLabel = status?.probeError ? 'DSH 状态未知' : !known ? 'DSH 状态检测中…' : running ? 'DSH 运行中' : 'DSH 未运行'
 
   return Menu.buildFromTemplate([
     { label: '显示主窗口', click: () => showMainWindow() },
@@ -119,12 +119,12 @@ function buildMenu(status: DshStatus | null): Menu {
 }
 
 /** 异步查一次状态并重建菜单；重复调用只认最后一次 */
-export function refreshTrayMenu(): void {
+export function refreshTrayMenu(snapshot?: DshStatus): void {
   const seq = ++refreshSeq
   void (async () => {
     let status: DshStatus | null = null
     try {
-      status = await dshproc.status()
+      status = snapshot ?? await dshproc.status()
     } catch (err) {
       console.warn('[托盘] 读取 DSH 状态失败：', err)
     }
@@ -249,7 +249,8 @@ export function createTray(win: BrowserWindow): void {
 
   // 状态变化 → 重建菜单（菜单弹出时不重建）
   try {
-    const off = dshproc.watch(() => refreshTrayMenu(), 4000)
+    const off = dshproc.subscribeStatus((snapshot) => refreshTrayMenu(snapshot))
+    tray.on('right-click', () => refreshTrayMenu())
     unsubscribe = typeof off === 'function' ? off : null
   } catch (err) {
     console.warn('[托盘] 订阅 DSH 状态失败，菜单只在操作后刷新：', err)

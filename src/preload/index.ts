@@ -48,6 +48,9 @@ function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
 
 const api: DshConsoleApi = {
   activityList: () => ipcRenderer.invoke(CH.activityList) as Promise<ActivityEntry[]>,
+  startupPickEvidence: (profile) => ipcRenderer.invoke(CH.startupPickEvidence, profile),
+  startupReview: (profile) => ipcRenderer.invoke(CH.startupReview, profile),
+  startupSaveBaseline: (profile, fingerprint) => ipcRenderer.invoke(CH.startupSaveBaseline, profile, fingerprint),
   activityOpenFolder: () => ipcRenderer.invoke(CH.activityOpenFolder) as Promise<void>,
   activityCopy: (text) => ipcRenderer.invoke(CH.activityCopy, text) as Promise<void>,
   onActivity: (cb) => subscribe<ActivityEntry[]>(EV.activity, cb),

@@ -64,6 +64,7 @@ interface Ctx {
   opId: string
   kind: OpKind
   profileDir: string
+  installRoot: string | null
   profile: string
   startedAt: number
   changes: OpChange[]
@@ -264,13 +265,18 @@ async function runPnpmOp(ctx: Ctx, hooks: OpHooks | undefined, args: string[], t
     return { code: null, log: '操作已取消', timedOut: false, official: false, logPath: null, incompatible: [] }
   }
   logSystem(ctx, hooks, `网络路由：${proxy ? '代理' : health.mode === 'direct-fallback' ? '回退直连' : '直连'}`)
-  const installRoot = (() => {
-    try {
-      return env.getInstallRoot()
-    } catch {
-      return null
+  // Keep earlier completed targets reportable if a later batch subprocess is
+  // declined because the selected root moved while checking the network.
+  const blockedScope = (): RunOutcome | null => {
+    try { assertOperationScope(ctx); return null } catch (error) {
+      const log = error instanceof Error ? error.message : String(error)
+      logStd(ctx, hooks, log, 'stderr')
+      return { code: -1, log, timedOut: false, official: false, logPath: null, incompatible: [] }
     }
-  })()
+  }
+  const beforeOfficial = blockedScope()
+  if (beforeOfficial) return beforeOfficial
+  const installRoot = ctx.installRoot
 
   if (dshpm.officialAvailable(installRoot)) {
     try {
@@ -286,6 +292,8 @@ async function runPnpmOp(ctx: Ctx, hooks: OpHooks | undefined, args: string[], t
   }
   if (requireOfficial) throw new Error('此操作需要 DSH 官方安装通道，未修改配置。')
 
+  const beforeFallback = blockedScope()
+  if (beforeFallback) return beforeFallback
   const handle = pnpm.runPnpm(argv, {
     cwd: ctx.profileDir,
     opId: ctx.opId,
@@ -554,10 +562,21 @@ function errorSummary(log: string): string {
   return safeLogText(detail)
 }
 
-async function safeList(profile: string, ctx: Ctx, hooks?: OpHooks): Promise<PluginRecord[]> {
+function assertOperationScope(ctx: Ctx): void {
+  let current: string | undefined
+  try { current = realpathSync(env.getProfileDir(ctx.profile)) } catch { /* missing/moved profile */ }
+  const samePath = process.platform === 'win32'
+    ? current?.toLowerCase() === ctx.profileDir.toLowerCase()
+    : current === ctx.profileDir
+  if (!samePath || env.getInstallRoot() !== ctx.installRoot) {
+    throw new Error('操作期间 DSH 配置或安装根目录已变更，已停止后续写入。请刷新后重新预检。')
+  }
+}
+
+async function safeList(ctx: Ctx, hooks?: OpHooks): Promise<PluginRecord[]> {
   if (ctx.cached) return ctx.cached
   try {
-    const list = await inventory.listPlugins(profile)
+    const list = await inventory.listPluginsAtDirectory(ctx.profile, ctx.profileDir)
     ctx.cached = Array.isArray(list) ? list : []
   } catch (err) {
     ctx.cached = []
@@ -876,6 +895,7 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
     opId,
     kind,
     profileDir: '',
+    installRoot: null,
     profile,
     startedAt,
     changes: [],
@@ -969,8 +989,10 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
     }
 
     // 持锁覆盖 pnpm 和之后的配置同步；同一操作不嵌套获取同一把锁。
-    return await dshpm.withOfficialLock(env.getInstallRoot(), path.join(ctx.profileDir, 'package.json'), async () => {
+    ctx.installRoot = env.getInstallRoot()
+    return await dshpm.withOfficialLock(ctx.installRoot, path.join(ctx.profileDir, 'package.json'), async () => {
       if (cancelled.has(ctx.opId)) return post(fail(ctx, hooks, '操作已取消，未修改配置'))
+      assertOperationScope(ctx)
       if (req.queueTarget) {
         const currentDir = env.getProfileDir(profile)
         if (!matchesQueueDirectory(req.queueTarget, currentDir)) {
@@ -987,7 +1009,7 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
           return post(await runPluginUpdate(req, kind === 'update-all', {
             list: (fresh) => {
               if (fresh) ctx.cached = null
-              return safeList(ctx.profile, ctx, hooks)
+              return safeList(ctx, hooks)
             },
             installedOnDisk: (name) => installedOnDisk(ctx.profileDir, name),
             prepare: () => {
@@ -997,7 +1019,7 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
             },
             bundles: () => bundlesSnapshot(ctx.profileDir),
             reportBundleDiff: (before, after) => reportBundleDiff(ctx, hooks, before, after),
-            checkUpdates: (names) => updates.checkUpdates(ctx.profile, names),
+            checkUpdates: async (names) => updates.checkUpdates(ctx.profile, names, undefined, undefined, await safeList(ctx, hooks)),
             latestGitTag,
             run: (args) => runPnpmOp(ctx, hooks, args),
             isCancelled: () => cancelled.has(ctx.opId),
@@ -1027,7 +1049,7 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
         case 'unhold-update': {
           const name = req.targets?.[0]
           const held = kind === 'hold-update'
-          const item = name ? findRecord(await safeList(ctx.profile, ctx, hooks), name) : null
+          const item = name ? findRecord(await safeList(ctx, hooks), name) : null
           if (!name || req.targets?.length !== 1 || !item ||
               (held && (!item.installed || item.builtin || item.sourceKind === 'link' || item.sourceKind === 'workspace'))) {
             return post(fail(ctx, hooks, '这个插件不能修改批量更新锁定'))
@@ -1068,7 +1090,7 @@ async function opRollback(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest):
     ? points.find((p) => p.name === req.targets?.[0] && p.id === req.rollbackId)
     : undefined
   if (!point || point.name.startsWith(OFFICIAL_PREFIX)) return fail(ctx, hooks, '找不到有效的单插件回退点')
-  let latest: PluginRecord[] = await safeList(ctx.profile, ctx, hooks)
+  let latest: PluginRecord[] = await safeList(ctx, hooks)
   const after = await executeRollback(point, {
     readState: () => ({
       target: latest.find((p) => p.name === point.name),
@@ -1091,7 +1113,7 @@ async function opRollback(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest):
       } finally {
         ctx.cached = null
         progressPhase(ctx, hooks, 'verifying')
-        latest = await safeList(ctx.profile, ctx, hooks)
+        latest = await safeList(ctx, hooks)
       }
     },
     writeBundles: (names) => setBundles(ctx.profileDir, names).ok
@@ -1160,7 +1182,7 @@ async function opInstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest): 
   ensurePnpmBaseline(ctx, hooks)
 
   /* 3. before 快照 */
-  const beforeRecords = await safeList(ctx.profile, ctx, hooks)
+  const beforeRecords = await safeList(ctx, hooks)
   const before = toSnapshot(beforeRecords)
   const beforeByName = new Map(beforeRecords.map((rec) => [rec.name, rec] as const))
   const bundlesBefore = bundlesSnapshot(ctx.profileDir)
@@ -1176,15 +1198,10 @@ async function opInstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest): 
     undefined, Boolean(req.queueTarget))
   progressPhase(ctx, hooks, 'verifying')
 
-  if (req.queueTarget) {
-    const currentDir = env.getProfileDir(ctx.profile)
-    if (!matchesQueueDirectory(req.queueTarget, currentDir)) {
-      return fail(ctx, hooks, '安装过程中目标配置发生变化，无法核对结果，请检查原配置')
-    }
-  }
-
+  // The subprocess was started against the locked directory; verify that
+  // directory even if the console's global configuration changed afterwards.
   ctx.cached = null
-  const afterRecords = await safeList(ctx.profile, ctx, hooks)
+  const afterRecords = await safeList(ctx, hooks)
   const after = toSnapshot(afterRecords)
   const buildWarning = isBuildWarning(run)
   const npmVersion = parsed.kind === 'npm' && expected && parsed.normalized.startsWith(`${expected}@`)
@@ -1246,7 +1263,7 @@ async function opInstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest): 
     bundled = diff.added.length
   } else {
     const { forceBundle } = safeSettings()
-    const records = await safeList(ctx.profile, ctx, hooks)
+    const records = await safeList(ctx, hooks)
     for (const name of added) {
       const pkg = safeInstalledPkgJson(ctx.profileDir, name)
       const shouldBundle = declaresBundle(pkg) || forceBundle
@@ -1383,7 +1400,7 @@ async function opUninstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest)
   logSystem(ctx, hooks, backup ? `已备份 package.json → ${backup}` : 'package.json 不存在，跳过备份')
   ensurePnpmBaseline(ctx, hooks)
 
-  const before = await safeList(ctx.profile, ctx, hooks)
+  const before = await safeList(ctx, hooks)
   const bundlesBefore = bundlesSnapshot(ctx.profileDir)
   const selected = new Set(targets)
   const neededBy = new Map<string, string[]>()
@@ -1629,7 +1646,7 @@ async function opInstallManifest(
   }
 
   /* 2. 预览：算出缺哪些、要交给 pnpm 什么 spec */
-  const pv = await manifest.preview(ctx.profile, text)
+  const pv = await manifest.preview(ctx.profile, text, ctx.profileDir)
   if (!pv.ok) {
     return fail(ctx, hooks, pv.error ?? '清单解析失败')
   }
@@ -1639,9 +1656,7 @@ async function opInstallManifest(
   // Selected sync is always separate from pnpm installation; no implicit writes to existing packages.
   if (req.specs !== undefined) {
     if (cancelled.has(ctx.opId)) return fail(ctx, hooks, '操作已取消')
-    if (realpathSync(env.getProfileDir(ctx.profile)) !== ctx.profileDir) {
-      return fail(ctx, hooks, '目标 profile 目录已变化，没有修改任何插件')
-    }
+    assertOperationScope(ctx)
     const before = getBundles(ctx.profileDir)
     const plan = planManifestLoadSync(pv.differences, req.specs, before)
     if (!plan.ok) return fail(ctx, hooks, plan.error)

@@ -1,0 +1,30 @@
+.dsh-startup.dialog {
+  width: min(760px, calc(100vw - 24px));
+  max-height: min(740px, calc(100dvh - 24px));
+  margin: auto;
+  padding: 0;
+  color: var(--fg-0);
+}
+.dsh-startup > .dialog__head { justify-content: space-between; }
+.dsh-startup::backdrop { background: var(--scrim); }
+.dsh-startup__nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 16px;
+  border-block-end: 1px solid var(--border);
+}
+.dsh-startup__section { display: grid; gap: 12px; min-width: 0; overflow-wrap: anywhere; }
+.dsh-startup__section h3 { font-size: 15px; font-weight: 680; }
+.dsh-startup__section p { margin: 0; }
+.dsh-startup__warning { color: var(--warn); }
+.dsh-startup__table { width: 100%; border-collapse: collapse; text-align: start; font-size: var(--fs-sm); }
+.dsh-startup__table :is(th, td) { text-align: start; padding: 7px; border-bottom: 1px solid var(--border); }
+.dsh-startup__table tbody th { font-weight: 550; }
+.dsh-startup__actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.dsh-startup__confirm { display: flex; align-items: start; gap: 7px; }
+.dsh-startup__groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.dsh-startup__groups details { border: 1px solid var(--border); border-radius: var(--radius-md); padding: 7px; }
+.dsh-startup__groups summary { cursor: pointer; }
+.dsh-startup__groups p { padding-block-start: 6px; }
+@media (max-width: 500px) { .dsh-startup__groups { grid-template-columns: minmax(0, 1fr); } }

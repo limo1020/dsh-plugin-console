@@ -13,7 +13,7 @@
  * 界面上写的和实际传给 pnpm 的永远是同一个东西。
  */
 
-import type { MarketEntry } from '../../../shared/types'
+import type { MarketEntry, PluginRecord } from '../../../shared/types'
 
 /** `add` / `install` / `i` 后面那一段（pnpm / npm 都一样）；参数可能被引号包着（`add "pkg"`）；末尾再带别的参数就取第一段 */
 const ADD_TAIL = /(?:^|[\s"'`])(?:add|install|i)\s+["'`]?([^\s"'`]+)["'`]?\s*$/i
@@ -107,4 +107,118 @@ export function marketSpecOf(entry: MarketEntry): string {
 
   const bare = entry.name.split('#')[0]?.trim() ?? ''
   return /\s/.test(bare) ? '' : bare
+}
+
+type InstalledMarketPlugin = Pick<PluginRecord, 'name' | 'version' | 'profile' | 'installed' | 'installedPackageName' | 'spec' | 'sourceKind'>
+
+const PACKAGE_SPEC = /^((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)(?:@[^@\s/]+)?$/i
+const GITHUB_SPEC = /^(?:github:|(?:git\+)?https:\/\/github\.com\/|(?:git\+)?ssh:\/\/git@github\.com\/|git@github\.com:)?([a-z0-9_-]+)\/([a-z0-9_.-]+)(?:#([^\s]+))?$/i
+
+function packageIdentity(value: string | null | undefined): string | null {
+  const raw = value?.trim().replace(/^npm:/i, '') ?? ''
+  return PACKAGE_SPEC.exec(raw)?.[1]?.toLowerCase() ?? null
+}
+
+function githubIdentity(value: string): string | null {
+  const match = GITHUB_SPEC.exec(value.trim())
+  if (!match) return null
+  const owner = match[1]!.toLowerCase()
+  const repo = match[2]!.replace(/\.git$/i, '').toLowerCase()
+  if (!repo || repo === '.' || repo === '..') return null
+  // Repositories are case-insensitive on GitHub, but refs/subdirectories are not.
+  return `${owner}/${repo}#${match[3] ?? ''}`
+}
+
+interface MarketIdentity {
+  npm: string | null
+  git: string | null
+}
+
+const marketIdentities = new WeakMap<MarketEntry, MarketIdentity>()
+function identityOf(entry: MarketEntry): MarketIdentity {
+  const cached = marketIdentities.get(entry)
+  if (cached) return cached
+  const spec = marketSpecOf(entry)
+  const identity = { npm: packageIdentity(entry.npm) ?? packageIdentity(spec), git: githubIdentity(spec) }
+  marketIdentities.set(entry, identity)
+  return identity
+}
+
+/** Match the active profile's on-disk inventory, never the catalog's installed flag. */
+export function createInstalledMarketLookup(plugins: readonly InstalledMarketPlugin[], profile: string | null) {
+  const names = new Map<string, InstalledMarketPlugin>()
+  const aliases = new Map<string, InstalledMarketPlugin>()
+  const repos = new Map<string, InstalledMarketPlugin>()
+  if (profile) {
+    for (const plugin of plugins) {
+      if (!plugin.installed || plugin.profile !== profile) continue
+      const name = packageIdentity(plugin.name)
+      if (name) names.set(name, plugin)
+      const canonical = packageIdentity(plugin.installedPackageName)
+      if (canonical && !aliases.has(canonical)) aliases.set(canonical, plugin)
+      if (plugin.sourceKind === 'npm' && /^npm:/i.test(plugin.spec)) {
+        const aliasTarget = packageIdentity(plugin.spec)
+        if (aliasTarget && !aliases.has(aliasTarget)) aliases.set(aliasTarget, plugin)
+      }
+      if (plugin.sourceKind === 'git') {
+        const repo = githubIdentity(plugin.spec)
+        if (repo && !repos.has(repo)) repos.set(repo, plugin)
+      }
+    }
+  }
+
+  return (entry: MarketEntry): InstalledMarketPlugin | undefined => {
+    if (!names.size && !aliases.size && !repos.size) return undefined
+    const { npm, git } = identityOf(entry)
+    return (npm ? names.get(npm) ?? aliases.get(npm) : undefined) ?? (git ? repos.get(git) : undefined)
+  }
+}
+
+type Inventory = readonly InstalledMarketPlugin[]
+type Catalog = readonly MarketEntry[]
+
+interface InstalledView {
+  readonly count: number
+  readonly lookup: ReturnType<typeof createInstalledMarketLookup>
+  /** Filter an already-ranked catalog once; subsequent filters only examine installed entries. */
+  ordered(ranked: Catalog): Catalog
+}
+
+interface InventoryIndex {
+  lookup: ReturnType<typeof createInstalledMarketLookup>
+  catalogs: WeakMap<Catalog, InstalledView>
+}
+
+// The two arrays are immutable snapshots. A profile or catalog replacement never
+// reuses membership, and removing a snapshot releases its index automatically.
+const byInventory = new WeakMap<Inventory, Map<string | null, InventoryIndex>>()
+
+export function installedMarketView(inventory: Inventory, profile: string | null, catalog: Catalog): InstalledView {
+  let byProfile = byInventory.get(inventory)
+  if (!byProfile) byInventory.set(inventory, byProfile = new Map())
+  let index = byProfile.get(profile)
+  if (!index) {
+    index = { lookup: createInstalledMarketLookup(inventory, profile), catalogs: new WeakMap() }
+    byProfile.set(profile, index)
+  }
+  const cached = index.catalogs.get(catalog)
+  if (cached) return cached
+  const lookup = index.lookup
+  const matches = catalog.filter((entry) => lookup(entry))
+  const members = new Set(matches)
+  const orderCache = new WeakMap<Catalog, Catalog>()
+  const view: InstalledView = {
+    count: matches.length,
+    lookup,
+    ordered(ranked) {
+      if (ranked === catalog) return matches
+      const previous = orderCache.get(ranked)
+      if (previous) return previous
+      const result = members.size ? ranked.filter((entry) => members.has(entry)) : []
+      orderCache.set(ranked, result)
+      return result
+    }
+  }
+  index.catalogs.set(catalog, view)
+  return view
 }

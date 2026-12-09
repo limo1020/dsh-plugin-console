@@ -32,6 +32,9 @@ importers:
       lucide-react:
         specifier: ^1.88.0
         version: 1.88.0(@types/react@19.3.0)(react@19.3.1)
+      pnpm-bundled:
+        specifier: npm:pnpm@11.28.5
+        version: pnpm@11.28.5
       react:
         specifier: ^19.3.1
         version: 19.3.1
@@ -1177,6 +1180,11 @@ packages:
   plist@3.1.1:
     resolution: {integrity: sha512-ZIfcLJC+7E7FBFnDxm9MPmt7D+DidyQ26lewieO75AdhA2ayMtsJSES0iWzqJQbcVRSrTufQoy0DR94xHue0oA==}
     engines: {node: '>=10.4.0'}
+
+  pnpm@11.28.5:
+    resolution: {integrity: sha512-SEVj0wtMKtJ8tIqpT/KzAtvOvI/2vyiBbCWJiG4UbOf3bzVPO8GkOOb16XaMMCqgpvet2CMpA81M+BQmy8FNng==}
+    engines: {node: '>=22.13'}
+    hasBin: true
 
   postcss@8.5.32:
     resolution: {integrity: sha512-LJlKCCAUFKOuZxipUdYw1NzIITEsPcgyOG9LkvRJvuKj/bRzbuRY0ARXvL0pWGpsZvn8jku+LMep2eU0seHp8g==}
@@ -2746,6 +2754,8 @@ snapshots:
       '@xmldom/xmldom': 0.9.12
       base64-js: 1.5.1
       xmlbuilder: 15.1.1
+
+  pnpm@11.28.5: {}
 
   postcss@8.5.32:
     dependencies:

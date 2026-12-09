@@ -7,13 +7,6 @@
  * 滚动才不掉帧。
  */
 
-/* 市场比别的 tab 宽：一屏要放得下 5 列卡片 */
-.install__pane.mkt {
-  max-width: 1180px;
-  /* 每张卡的最小高度；网格自动拉伸时同一行的卡会等高 */
-  --mkt-card-h: 158px;
-}
-
 /* ---------------------------------------------------------------- 顶部工具条 */
 
 .mkt__bar {
@@ -491,3 +484,201 @@
     animation: none;
   }
 }
+
+/* The market still uses the workbench colors; only the feature illustration is editorial. */
+.install.install--market {
+  padding-block: var(--workspace-top) 24px;
+}
+
+.install__pane.mkt {
+  --mkt-card-h: 162px;
+  width: 100%;
+  max-width: none;
+  gap: 16px;
+}
+
+.mkt__heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(160px, 218px);
+  gap: 12px;
+  align-items: end;
+}
+
+.mkt__heading :is(h1, h2) {
+  color: var(--fg-0);
+  font: 700 clamp(25px, 3.1vw, 42px)/1.12 var(--font-ui-display);
+  letter-spacing: -.045em;
+}
+
+.mkt--embedded .mkt__heading h2 { font-size: clamp(18px, 2.2vw, 27px); }
+
+.mkt__heading p { margin-top: 6px; color: var(--fg-2); font-size: var(--fs-md); }
+.mkt__heading .mkt__search { width: 100%; min-width: 0; }
+.mkt__heading .mkt__input { background: var(--workbench-surface, var(--bg-2)); }
+
+.mkt__feature {
+  --mkt-feature-surface: #24262e;
+  --mkt-feature-text: #f3f4f6;
+  --mkt-feature-secondary: #d7dae2;
+  --mkt-feature-border: #555866;
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  min-height: var(--overview-min-height);
+  overflow: hidden;
+  border: 1px solid var(--mkt-feature-border);
+  border-radius: var(--overview-radius);
+  background:
+    radial-gradient(ellipse at 92% 0%, #454957 0%, transparent 58%),
+    var(--mkt-feature-surface);
+  color: var(--mkt-feature-text);
+}
+
+.mkt__feature::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 0 40%;
+  background-image: radial-gradient(circle, #a9afc448 1px, transparent 1.2px);
+  background-size: 15px 15px;
+  mask-image: linear-gradient(90deg, transparent, #000);
+  content: '';
+}
+
+.mkt__feature-copy {
+  --mkt-kicker-line: min(15px, var(--overview-pad-block));
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  max-width: 70%;
+  padding: calc(var(--overview-pad-block) - var(--mkt-kicker-line))
+    var(--overview-pad-inline) var(--overview-pad-block);
+}
+.mkt__feature-kicker {
+  color: var(--mkt-feature-secondary);
+  font-size: var(--fs-xxs);
+  font-weight: 600;
+  letter-spacing: .035em;
+  line-height: var(--mkt-kicker-line);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mkt__feature :is(h2, h3) {
+  color: var(--mkt-feature-text);
+  font: 700 var(--overview-title-size)/1.13 var(--font-ui-display);
+  letter-spacing: -.042em;
+}
+
+.mkt__feature-copy > p:not(.mkt__feature-kicker) {
+  margin-top: var(--overview-copy-gap);
+  color: var(--mkt-feature-secondary);
+  font-size: 13px;
+}
+
+.mkt__feature-link.btn {
+  display: flex;
+  width: max-content;
+  margin-top: var(--overview-action-gap);
+  background: #ffffff13;
+  border-color: #d3d6e05b;
+  color: var(--mkt-feature-text);
+}
+
+.mkt__feature-link.btn:hover { background: #ffffff28; border-color: #d3d6e08f; color: var(--mkt-feature-text); }
+.mkt__feature-link.btn:focus-visible { outline-color: #f3f4f6; }
+.mkt__feature-art {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: var(--overview-pad-inline);
+  margin-block: auto;
+  width: min(43%, 318px);
+  max-height: min(100%, 182px);
+  overflow: visible;
+  pointer-events: none;
+}
+
+.mkt__feature-depth { fill: #11121957; }
+.mkt__feature-frame { fill: #696e82; stroke: #bec1cf93; }
+.mkt__feature-inset { fill: #323541; stroke: #cbd0df35; }
+.mkt__feature-selection { fill: #aeb4c477; stroke: #e3e7f13b; }
+.mkt__feature-key { fill: #565c70; stroke: #d7dbe67c; }
+.mkt__feature-graphic-line { stroke: #e0e4f0a6; stroke-width: 1.3; stroke-linecap: round; }
+
+:root[data-theme="light"] .mkt__feature {
+  --mkt-feature-surface: #e9eaf0;
+  --mkt-feature-border: #ccd0db;
+  --mkt-feature-text: #242932;
+  --mkt-feature-secondary: #48515e;
+  background: radial-gradient(ellipse at 92% 0%, #d2d5e1 0%, transparent 58%), var(--mkt-feature-surface);
+}
+:root[data-theme="light"] .mkt__feature-link.btn { background: #ffffff8c; border-color: #8c94a9; }
+:root[data-theme="light"] .mkt__feature-link.btn:hover { background: #fff; border-color: #687383; }
+:root[data-theme="light"] .mkt__feature-link.btn:focus-visible { outline-color: #242932; }
+:root[data-theme="light"] .mkt__feature-depth { fill: #646d811f; }
+:root[data-theme="light"] .mkt__feature-frame { fill: #9fa6ba; stroke: #697387; }
+
+.mkt__collection-title :is(h2, h3) {
+  margin-top: 6px;
+  color: var(--fg-0);
+  font: 650 clamp(17px, 1.85vw, 23px)/1.2 var(--font-ui-display);
+}
+
+.mkt__bar {
+  top: 0;
+  margin: 0;
+  padding: 0 0 9px;
+  gap: 7px;
+  background: var(--bg-0);
+}
+.mkt__bar .mkt__sorts { margin-inline-start: auto; }
+.mkt__refresh { margin-inline-start: 0; }
+.mkt__status { margin-top: -5px; }
+.mkt__grid--win { will-change: auto; }
+.mkt__grid { gap: 12px; }
+
+.mkt__card {
+  background: var(--workbench-surface, var(--bg-1));
+  border-color: var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.mkt__card-face { gap: 3px; padding: 12px 13px; }
+.mkt__card-face:focus-visible { outline: 2px solid var(--border-focus); outline-offset: -3px; }
+.mkt__card-top { flex: 0 0 auto; height: 36px; margin-bottom: 4px; }
+.mkt__card-version { color: var(--fg-2); font-size: var(--fs-xs); }
+.mkt__card-desc { color: var(--fg-2); -webkit-line-clamp: 1; }
+.mkt__card-meta { flex-wrap: nowrap; min-width: 0; padding-inline-end: 62px; white-space: nowrap; overflow: hidden; }
+.mkt__card-cat { min-width: 0; }
+.mkt__card-act { top: 9px; right: 8px; bottom: 9px; width: 52px; align-items: flex-end; flex-direction: column; justify-content: space-between; pointer-events: none; }
+.mkt__card-act > * { pointer-events: auto; }
+.mkt__card-act .badge--ok { color: var(--fg-2); background: var(--workbench-well, var(--bg-2)); border-color: var(--border); }
+.mkt__card-act .mkt__card-install { padding-inline: 7px; }
+.mkt__card-flag { top: 14px; right: 42px; bottom: auto; pointer-events: none; }
+
+@media (max-width: 690px) {
+  .mkt__heading { grid-template-columns: minmax(0, 1fr); }
+  .mkt__heading .mkt__search { max-width: 330px; }
+  .mkt__feature-art { width: 40%; }
+  .mkt__bar .mkt__sorts { margin-inline-start: 0; }
+}
+
+@media (max-width: 460px) {
+  .mkt__feature-copy { max-width: 87%; }
+}
+
+@media (forced-colors: active) {
+  .mkt__feature { border-color: CanvasText; }
+  .mkt__feature-art, .mkt__feature::before { display: none; }
+}
+
+/* Installed scope uses the same controls as market sorting. */
+.mkt__collection-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mkt__scope-count { margin-inline-start: 4px; }

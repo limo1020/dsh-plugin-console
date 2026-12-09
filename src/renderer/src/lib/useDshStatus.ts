@@ -1,69 +1,66 @@
-/**
- * useDshStatus —— 订阅 DSH 进程状态的一处实现。
- *
- * 抽出来是因为侧栏要同时用两处：状态卡（点 + 「N 进程」）和 DshControl（启停按钮）。
- * 两边各自订阅会挂两个 IPC 监听、也会出现「点已变、文字还没变」的错帧。
- */
-
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DshStatus } from '../../../shared/types'
 import { api, toMessage } from '../api'
 
 export type DshPhase = 'loading' | 'ready' | 'error'
 
-export interface DshStatusView {
-  status: DshStatus | null
-  phase: DshPhase
-  error: string | null
+type StatusSnapshot = { status: DshStatus | null; phase: DshPhase; error: string | null }
+
+export interface DshStatusView extends StatusSnapshot {
   reload: () => Promise<void>
-  /** 启停操作拿到新状态后直接推进来，不用等下一次轮询 */
-  push: (s: DshStatus) => void
+  /** 启停操作拿到新状态后直接推进来，不用等轮询。 */
+  push: (status: DshStatus) => void
+}
+
+function unchanged(previous: DshStatus | null, next: DshStatus): boolean {
+  return !!previous && previous.running === next.running && previous.installRoot === next.installRoot &&
+    previous.exePath === next.exePath && previous.probeError === next.probeError &&
+    previous.pids.length === next.pids.length && previous.pids.every((pid, index) => pid === next.pids[index])
 }
 
 export function useDshStatus(): DshStatusView {
-  const [status, setStatus] = useState<DshStatus | null>(null)
-  const [phase, setPhase] = useState<DshPhase>('loading')
-  const [error, setError] = useState<string | null>(null)
+  const [snapshot, setSnapshot] = useState<StatusSnapshot>({ status: null, phase: 'loading', error: null })
+  const active = useRef(false)
+  const flight = useRef<Promise<void> | null>(null)
+  const latest = useRef({ revision: 0, checkedAt: -1 })
 
-  const reload = useCallback(async () => {
-    try {
-      const s = await api().dshStatus()
-      setStatus(s)
-      setPhase('ready')
-      setError(null)
-    } catch (e: unknown) {
-      setPhase('error')
-      setError(toMessage(e))
-    }
+  const push = useCallback((status: DshStatus) => {
+    if (!active.current || status.checkedAt < latest.current.checkedAt) return
+    latest.current = { revision: latest.current.revision + 1, checkedAt: status.checkedAt }
+    const error = status.probeError ?? null
+    const phase = error ? 'error' : 'ready'
+    setSnapshot((previous) => previous.phase === phase && unchanged(previous.status, status)
+      ? previous : { status, phase, error })
   }, [])
 
-  const push = useCallback((s: DshStatus) => {
-    setStatus(s)
-    setPhase('ready')
-    setError(null)
-  }, [])
+  const reload = useCallback((): Promise<void> => {
+    if (flight.current) return flight.current
+    const revision = latest.current.revision
+    const result = Promise.resolve().then(() => api().dshStatus()).then((status) => {
+      if (revision === latest.current.revision || status.checkedAt > latest.current.checkedAt) push(status)
+    }, (error: unknown) => {
+      if (!active.current || revision !== latest.current.revision) return
+      setSnapshot({ status: null, phase: 'error', error: toMessage(error) })
+    }).finally(() => { if (flight.current === result) flight.current = null })
+    flight.current = result
+    return result
+  }, [push])
 
   useEffect(() => {
-    let alive = true
+    active.current = true
+    const off = window.dsh ? api().onDshStatus(push) : undefined
+    const focus = () => { if (!document.hidden && document.hasFocus()) void reload() }
+    window.addEventListener('focus', focus)
+    document.addEventListener('visibilitychange', focus)
     void reload()
-
-    if (typeof window === 'undefined' || !window.dsh) {
-      return () => {
-        alive = false
-      }
-    }
-
-    const off = api().onDshStatus((s) => {
-      if (!alive) return
-      push(s)
-    })
-
     return () => {
-      alive = false
-      // 卸载时退订，不然切来切去会叠一堆监听
-      off()
+      active.current = false
+      latest.current.revision++
+      off?.()
+      window.removeEventListener('focus', focus)
+      document.removeEventListener('visibilitychange', focus)
     }
-  }, [reload, push])
+  }, [push, reload])
 
-  return { status, phase, error, reload, push }
+  return { ...snapshot, reload, push }
 }

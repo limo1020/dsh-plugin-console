@@ -64,16 +64,6 @@ export function formatRelativeTime(ts: number | null | undefined): string {
 
 /* ------------------------------- 来源 / 更新类型 ------------------------------- */
 
-const SOURCE_LABEL: Record<SourceKind, string> = {
-  npm: 'npm',
-  link: 'link',
-  file: 'file',
-  git: 'git',
-  tarball: 'tarball',
-  workspace: 'workspace',
-  unknown: 'unknown'
-}
-
 const SOURCE_TONE: Record<SourceKind, Tone> = {
   npm: 'accent',
   link: 'ok',
@@ -85,7 +75,7 @@ const SOURCE_TONE: Record<SourceKind, Tone> = {
 }
 
 export function describeSource(kind: SourceKind): { label: string; tone: Tone } {
-  return { label: SOURCE_LABEL[kind] ?? 'unknown', tone: SOURCE_TONE[kind] ?? 'neutral' }
+  return Object.hasOwn(SOURCE_TONE, kind) ? { label: kind, tone: SOURCE_TONE[kind] } : { label: 'unknown', tone: 'neutral' }
 }
 
 const UPDATE_KIND_LABEL: Record<UpdateKind, string> = {

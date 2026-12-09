@@ -6,7 +6,7 @@
  * 动作：runOp({kind:'install', profile, spec})、runOp({kind:'install-manifest', profile, spec})（日志进 LogDrawer）
  */
 
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { InstallPreview, ManifestPreview, SearchHit, VersionOption } from '../../../shared/types'
 import { matchesInstallPreview } from '../lib/install-preview'
 import { queueCandidate } from '../lib/local-install-queue'
@@ -15,10 +15,11 @@ import { useConsole, type InstallConfirmHint } from '../lib/store'
 import { hitDesc } from '../lib/desc'
 import { EmptyState } from './EmptyState'
 import { envRedetectFn, pickDirectoryFn, pickedIsValid, wrongPickMessage } from './EnvDiagnostics'
-import { MarketTab } from './MarketTab'
 import { InstallQueue } from './InstallQueue'
 import { RuntimeProvision } from './RuntimeProvision'
 import VersionPicker from './VersionPicker'
+
+const MarketTab = lazy(() => import('./MarketTab').then(({ MarketTab }) => ({ default: MarketTab })))
 
 type Tab = 'auto' | 'search' | 'manual' | 'manifest' | 'market'
 
@@ -49,6 +50,7 @@ const TABS: { key: Tab; label: string; hint: string }[] = [
 export function InstallPanel() {
   const { state, actions } = useConsole()
   const [tab, setTab] = useState<Tab>('auto')
+  const tabsId = useId()
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([])
 
   const profile = state.activeProfile
@@ -189,6 +191,8 @@ export function InstallPanel() {
             }}
             type="button"
             role="tab"
+            id={`${tabsId}-tab-${t.key}`}
+            aria-controls={`${tabsId}-panel-${t.key}`}
             aria-selected={tab === t.key}
             tabIndex={tab === t.key ? 0 : -1}
             className={`install__tab${tab === t.key ? ' is-active' : ''}`}
@@ -202,11 +206,27 @@ export function InstallPanel() {
       </div>
 
       <div className="install__body">
-        {tab === 'auto' ? <AutoTab profile={profile} busy={busy} /> : null}
-        {tab === 'search' ? <SearchTab profile={profile} busy={busy} /> : null}
-        {tab === 'manual' ? <ManualTab profile={profile} busy={busy} /> : null}
-        {tab === 'manifest' ? <ImportTab profile={profile} busy={busy} /> : null}
-        {tab === 'market' ? <MarketTab profile={profile} /> : null}
+        {TABS.map(({ key }) => (
+          <section
+            key={key}
+            className="install__content"
+            id={`${tabsId}-panel-${key}`}
+            role="tabpanel"
+            aria-labelledby={`${tabsId}-tab-${key}`}
+            hidden={tab !== key}
+            tabIndex={tab === key ? 0 : -1}
+          >
+            {tab === key && (
+              key === 'auto' ? <AutoTab profile={profile} busy={busy} /> :
+                key === 'search' ? <SearchTab profile={profile} busy={busy} /> :
+                key === 'manual' ? <ManualTab profile={profile} busy={busy} /> :
+                key === 'manifest' ? <ImportTab profile={profile} busy={busy} /> :
+                <Suspense fallback={<span className="muted" role="status">正在打开市场…</span>}>
+                  <MarketTab profile={profile} embedded />
+                </Suspense>
+            )}
+          </section>
+        ))}
         <InstallQueue />
       </div>
     </section>

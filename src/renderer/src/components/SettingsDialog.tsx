@@ -20,7 +20,8 @@
  * 导出：exportManifest() → main 侧弹保存对话框，成功后在按钮下面显示路径
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { Folder, Globe2, Moon, Settings2, X } from 'lucide-react'
 import type {
   AppSettings,
   DiscoveryStep,
@@ -30,6 +31,7 @@ import type {
 } from '../../../shared/types'
 import { api, toMessage } from '../api'
 import { useConsole } from '../lib/store'
+import { proxyPatchFromDraft } from '../lib/proxy-settings-form'
 import { AppearanceSettings } from './AppearanceSettings'
 import { UpdateReminderSettings, WorkbenchHealth } from './WorkbenchSettings'
 import {
@@ -41,16 +43,72 @@ import {
   pickDirectoryFn,
   pickDshExeFn
 } from './EnvDiagnostics'
+import '../styles/settings-dialog.css'
 
 /** 设置分类键。顺序就是左侧导航的显示顺序。 */
 type SettingsSection = 'appearance' | 'env' | 'install' | 'general'
 
-const SECTIONS: ReadonlyArray<{ key: SettingsSection; label: string }> = [
-  { key: 'appearance', label: '外观' },
-  { key: 'env', label: '环境' },
-  { key: 'install', label: '安装与网络' },
-  { key: 'general', label: '常规' }
-]
+const SECTIONS = [
+  { key: 'general', label: '常规', Icon: Settings2 },
+  { key: 'env', label: '环境', Icon: Folder },
+  { key: 'install', label: '安装与网络', Icon: Globe2 },
+  { key: 'appearance', label: '外观', Icon: Moon }
+] as const
+
+function PathField({ label, value, placeholder, onChange, onBrowse, onProbe, extraAction, hint, result }: {
+  label: string
+  value: string
+  placeholder: string
+  onChange: (value: string) => void
+  onBrowse?: () => void
+  onProbe: () => void
+  extraAction?: ReactNode
+  hint: ReactNode
+  result?: ReactNode
+}) {
+  const id = useId()
+  const input = useRef<HTMLInputElement>(null)
+  useLayoutEffect(() => {
+    const field = input.current
+    if (field && document.activeElement !== field) field.scrollLeft = 0
+  }, [value])
+  return (
+    <div className="field settings__path-field">
+      <label className="field__label" htmlFor={id}>{label}</label>
+      <div className="settings__path-row">
+        <input
+          id={id}
+          ref={input}
+          className="input input--mono"
+          type="text"
+          dir="ltr"
+          autoComplete="off"
+          spellCheck={false}
+          aria-describedby={`${id}-hint`}
+          value={value}
+          onChange={(event) => onChange(event.currentTarget.value)}
+          onBlur={(event) => { event.currentTarget.scrollLeft = 0 }}
+          placeholder={placeholder}
+          title={value || placeholder}
+        />
+        <div className="settings__path-actions">
+          <button type="button" className="btn btn--sm envbrowse" onClick={onBrowse} disabled={!onBrowse}
+            title={onBrowse
+              ? '弹系统「选择文件夹」，选中的目录只填进这个输入框，点「保存」才生效'
+              : '主进程还没接上「选择文件夹」通道，现在只能手打路径'}>
+            浏览…
+          </button>
+          {extraAction}
+          <button type="button" className="btn btn--sm" onClick={onProbe} disabled={!value.trim()}>
+            检测
+          </button>
+        </div>
+      </div>
+      <div className="field__hint" id={`${id}-hint`}>{hint}</div>
+      {result}
+    </div>
+  )
+}
 
 interface ProbeState {
   loading: boolean
@@ -58,19 +116,6 @@ interface ProbeState {
   isDir?: boolean
   note?: string
   error?: string
-}
-
-/**
- * 只认「一眼就是端口 / host:port」的形状补 http://，其它一律原样返回。
- * 判断不了就原样存，不替用户猜（比如写了一半的 URL、带认证信息的地址）。
- */
-function normalizeProxyInput(raw: string | null | undefined): string {
-  const v = (raw ?? '').trim()
-  if (!v) return ''
-  if (/^https?:\/\//i.test(v)) return v
-  if (/^\d{1,5}$/.test(v)) return `http://127.0.0.1:${v}`
-  if (/^[a-z0-9.-]+:\d{1,5}$/i.test(v)) return `http://${v}`
-  return v
 }
 
 /**
@@ -91,12 +136,13 @@ export function SettingsDialog() {
   const [probes, setProbes] = useState<Record<string, ProbeState>>({})
   /** 「选程序文件」选中过的 exe —— 一行回显，让用户确认指的就是那个程序 */
   const [pickedExe, setPickedExe] = useState<string | null>(null)
+  const [proxyEdited, setProxyEdited] = useState(false)
   const [proxyTesting, setProxyTesting] = useState(false)
   const [proxyResult, setProxyResult] = useState<ProxyTestResult | null>(null)
   const [exporting, setExporting] = useState(false)
   const [exported, setExported] = useState<ManifestExportResult | null>(null)
   /** 当前分类。打开时默认落在外观（这一页最常改的就是它）。 */
-  const [section, setSection] = useState<SettingsSection>('appearance')
+  const [section, setSection] = useState<SettingsSection>('general')
 
   /* ── 环境：重新检测 + 诊断。两个都是「点了才动」的东西 ── */
 
@@ -111,6 +157,13 @@ export function SettingsDialog() {
   const [diagError, setDiagError] = useState<string | null>(null)
   /** 「去设置里指定安装目录」送来时，给环境分组一个短暂的落点高亮 */
   const [envFocusFlash, setEnvFocusFlash] = useState(false)
+
+  const titleId = useId()
+  const paneId = useId()
+  const dialogRef = useRef<HTMLDivElement | null>(null)
+  const paneRef = useRef<HTMLElement | null>(null)
+  const navRefs = useRef<(HTMLButtonElement | null)[]>([])
+  const closeRef = useRef<HTMLButtonElement | null>(null)
 
   const envGroupRef = useRef<HTMLDivElement | null>(null)
   /** 收到聚焦信号但面板还没打开时先记下，等打开的 effect 再滚（见下面的 effect） */
@@ -140,6 +193,7 @@ export function SettingsDialog() {
     setConcurrency(String(settings.concurrency))
     setErr(null)
     setProbes({})
+    setProxyEdited(false)
     setProxyTesting(false)
     setProxyResult(null)
     setExporting(false)
@@ -151,9 +205,12 @@ export function SettingsDialog() {
     setDiagSteps(null)
     setDiagLoading(false)
     setDiagError(null)
-    // 每次打开回到第一类：上次停在哪个分类不该影响这次想改什么
-    setSection('appearance')
   }, [state.settingsOpen, settings])
+
+  // Reset on close so reopening never paints the previously selected category.
+  useLayoutEffect(() => {
+    if (!state.settingsOpen) setSection('general')
+  }, [state.settingsOpen])
 
   /**
    * 「去设置里指定安装目录」的信号（store 里发，见 EnvDiagnostics 的说明）。
@@ -175,7 +232,9 @@ export function SettingsDialog() {
      * 等一帧再滚：对话框刚挂上时内部高度还在算，这一帧滚过去落点会偏。 */
     setSection('env')
     const raf = window.requestAnimationFrame(() => {
-      envGroupRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
+        ['reduced', 'off'].includes(document.documentElement.dataset.motion ?? '')
+      envGroupRef.current?.scrollIntoView({ block: 'start', behavior: reduced ? 'instant' : 'smooth' })
       setEnvFocusFlash(true)
     })
     const timer = window.setTimeout(() => setEnvFocusFlash(false), 1800)
@@ -184,6 +243,46 @@ export function SettingsDialog() {
       window.clearTimeout(timer)
     }
   }, [state.settingsOpen])
+
+  useLayoutEffect(() => {
+    if (!state.settingsOpen) return
+    const previous = document.activeElement
+    closeRef.current?.focus({ preventScroll: true })
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true })
+    }
+  }, [state.settingsOpen])
+
+  useLayoutEffect(() => {
+    if (paneRef.current) paneRef.current.scrollTop = 0
+  }, [section])
+
+  const onNavKey = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let next: number
+    switch (event.key) {
+      case 'ArrowUp': next = (index + SECTIONS.length - 1) % SECTIONS.length; break
+      case 'ArrowDown': next = (index + 1) % SECTIONS.length; break
+      case 'Home': next = 0; break
+      case 'End': next = SECTIONS.length - 1; break
+      default: return
+    }
+    event.preventDefault()
+    setSection(SECTIONS[next]!.key)
+    navRefs.current[next]?.focus()
+  }
+
+  const keepTabInSettings = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'Tab' || state.confirm) return
+    const items = [...(dialogRef.current?.querySelectorAll<HTMLElement>(
+      'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]'
+    ) ?? [])].filter(element => element.tabIndex >= 0 && element.getClientRects().length > 0)
+    if (!items.length) return
+    const boundary = event.shiftKey ? items[0] : items[items.length - 1]
+    if (document.activeElement !== boundary) return
+    event.preventDefault()
+    const next = event.shiftKey ? items[items.length - 1] : items[0]
+    next?.focus()
+  }
 
   if (!state.settingsOpen) return null
 
@@ -207,6 +306,7 @@ export function SettingsDialog() {
 
   /** 测代理：结果只对「当前输入的这串」负责，输入一变就清掉 */
   const testProxy = async () => {
+    if (!draft.proxy?.trim()) return
     setProxyTesting(true)
     setProxyResult(null)
     try {
@@ -239,7 +339,7 @@ export function SettingsDialog() {
     setSaving(true)
     setErr(null)
     const n = Number(concurrency)
-    const normalizedProxy = normalizeProxyInput(draft.proxy)
+    const proxyPatch = proxyPatchFromDraft(proxyEdited, draft.proxy)
     const patch: Partial<AppSettings> = {
       dshHome: draft.dshHome,
       installRoot: draft.installRoot,
@@ -249,15 +349,14 @@ export function SettingsDialog() {
       forceBundle: draft.forceBundle,
       defaultProfile: draft.defaultProfile,
       minimizeToTray: draft.minimizeToTray,
-      proxy: normalizedProxy || null,
+      ...proxyPatch,
       concurrency: Number.isFinite(n) && n > 0 ? Math.floor(n) : settings.concurrency
     }
 
     const ok = await actions.saveSettings(patch)
     setSaving(false)
     if (ok) {
-      // 归一化后的值就是真正生效的值，写回草稿免得下次打开看着还是旧的
-      setDraft((d) => ({ ...d, proxy: normalizedProxy || null }))
+      setDraft((d) => ({ ...d, ...proxyPatch }))
       actions.closeSettings()
     } else setErr('保存失败。具体原因可在通知和运行日志中查看。')
   }
@@ -386,17 +485,19 @@ export function SettingsDialog() {
 
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && actions.closeSettings()}>
-      <div className="dialog dialog--settings" role="dialog" aria-modal="true" aria-label="设置">
+      <div className="dialog dialog--settings" ref={dialogRef} role="dialog" aria-modal="true"
+        aria-labelledby={titleId} onKeyDown={keepTabInSettings}>
         <div className="dialog__head">
-          <span className="dialog__title">设置</span>
+          <h2 className="dialog__title" id={titleId}>设置</h2>
           <button
             type="button"
-            className="icon-btn"
+            className="icon-btn settings__close"
+            ref={closeRef}
             onClick={actions.closeSettings}
             aria-label="关闭设置"
             title="关闭 (Esc)"
           >
-            ✕
+            <X size={17} aria-hidden="true" />
           </button>
         </div>
 
@@ -406,15 +507,19 @@ export function SettingsDialog() {
               滚到「行为」要先跨过整个外观区。 */}
           <div className="settings__layout">
             <nav className="settings__nav" aria-label="设置分类">
-              {SECTIONS.map((s) => (
+              {SECTIONS.map((s, index) => (
                 <button
                   key={s.key}
+                  ref={element => { navRefs.current[index] = element }}
                   type="button"
                   className={`settings__nav-item${section === s.key ? ' is-active' : ''}`}
                   onClick={() => setSection(s.key)}
-                  aria-current={section === s.key ? 'true' : undefined}
+                  onKeyDown={event => onNavKey(event, index)}
+                  aria-current={section === s.key ? 'page' : undefined}
+                  aria-controls={paneId}
                 >
-                  {s.label}
+                  <s.Icon size={16} strokeWidth={1.7} aria-hidden="true" />
+                  <span>{s.label}</span>
                 </button>
               ))}
               <span className="settings__nav-meta">
@@ -422,7 +527,8 @@ export function SettingsDialog() {
               </span>
             </nav>
 
-            <div className="settings__pane">
+            <section ref={paneRef} className="settings__pane" id={paneId} aria-labelledby={`${paneId}-title`}>
+              <h3 className="settings__pane-title" id={`${paneId}-title`}>{SECTIONS.find(item => item.key === section)?.label}</h3>
               {section === 'appearance' ? (
                 <>
                   {/* 深浅模式从「行为」组挪过来：它就是外观的一部分 */}
@@ -435,78 +541,32 @@ export function SettingsDialog() {
                   className={`settings__group${envFocusFlash ? ' is-env-focus' : ''}`}
                   ref={envGroupRef}
                 >
-                  <div className="section-title">环境</div>
-                  <WorkbenchHealth key={state.activeProfile ?? 'none'} profile={state.activeProfile} />
 
-            <label className="field">
-              <span className="field__label">DSH_HOME</span>
-              <div className="field__row">
-                <input
-                  className="input input--mono"
-                  value={draft.dshHome ?? ""}
-                  onChange={(e) => set('dshHome', e.target.value)}
-                  spellCheck={false}
-                  placeholder={state.runtime?.dshHome ?? "留空 = 自动探测"}
-                />
-                <button
-                  type="button"
-                  className="btn btn--sm envbrowse"
-                  onClick={() => void browse('dshHome', '选择 DSH_HOME（.dsh 目录）')}
-                  disabled={!pickDir}
-                  title={
-                    pickDir
-                      ? '弹系统「选择文件夹」，选中的目录只填进这个输入框，点「保存」才生效'
-                      : '主进程还没接上「选择文件夹」通道，现在只能手打路径'
-                  }
-                >
-                  浏览…
-                </button>
-                <button
-                  type="button"
-                  className="btn btn--sm"
-                  onClick={() => void probe('dshHome')}
-                  disabled={!(draft.dshHome ?? "").trim()}
-                >
-                  检测
-                </button>
-              </div>
-              <span className="field__hint">
-                profile 目录、cordis.patch.yml 都在这下面；插件装进
-                <span className="mono">profiles\&lt;名字&gt;</span>，跑的是
-                <span className="mono">dsh-runtimes</span> 里的 node / pnpm ——
-                <strong>这一栏对了就能装插件</strong>。
-              </span>
-              {probeText('dshHome')}
-            </label>
+            <PathField
+              label="DSH_HOME"
+              value={draft.dshHome ?? ''}
+              onChange={value => set('dshHome', value)}
+              placeholder={state.runtime?.dshHome ?? '留空 = 自动探测'}
+              hint="profile 目录和插件运行时都在这里。留空则自动探测 DSH 配置目录。"
+              result={probeText('dshHome')}
+              onBrowse={pickDir ? () => void browse('dshHome', '选择 DSH_HOME（.dsh 目录）') : undefined}
+              onProbe={() => void probe('dshHome')}
+            />
 
-            <label className="field">
-              <span className="field__label">安装根（只用于启动 / 退出 DSH）</span>
-              <div className="field__row">
-                <input
-                  className="input input--mono"
-                  value={draft.installRoot ?? ""}
-                  onChange={(e) => set('installRoot', e.target.value)}
-                  spellCheck={false}
-                  placeholder={state.runtime?.installRoot ?? "留空 = 自动探测"}
-                />
-                <button
-                  type="button"
-                  className="btn btn--sm envbrowse"
-                  onClick={() =>
-                    void browse(
-                      'installRoot',
-                      '选择 DeepSeek Harness 的安装目录（里面应该有 resources 文件夹和 DeepSeek Harness.exe）'
-                    )
-                  }
-                  disabled={!pickDir}
-                  title={
-                    pickDir
-                      ? '弹系统「选择文件夹」，选中的目录只填进这个输入框，点「保存」才生效'
-                      : '主进程还没接上「选择文件夹」通道，现在只能手打路径'
-                  }
-                >
-                  浏览…
-                </button>
+            <PathField
+              label="安装根（只用于启动 / 退出 DSH）"
+              value={draft.installRoot ?? ''}
+              onChange={value => set('installRoot', value)}
+              placeholder={state.runtime?.installRoot ?? '留空 = 自动探测'}
+              hint="这是 DSH 程序的安装位置。留空则自动探测。"
+              result={<>{pickedExe ? (
+                    <span className="field__hint field__hint--ok">按选中的程序记下安装根：{pickedExe}</span>
+                  ) : null}{probeText('installRoot')}</>}
+              onBrowse={pickDir ? () => void browse(
+                'installRoot', '选择 DeepSeek Harness 的安装目录（里面应该有 resources 文件夹和 DeepSeek Harness.exe）'
+              ) : undefined}
+              onProbe={() => void probe('installRoot')}
+              extraAction={
                 <button
                   type="button"
                   className="btn btn--sm"
@@ -520,25 +580,8 @@ export function SettingsDialog() {
                 >
                   选程序文件…
                 </button>
-                <button
-                  type="button"
-                  className="btn btn--sm"
-                  onClick={() => void probe('installRoot')}
-                  disabled={!(draft.installRoot ?? "").trim()}
-                >
-                  检测
-                </button>
-              </div>
-              <span className="field__hint">
-                留空时自动寻找 DSH 桌面端。
-              </span>
-              {pickedExe ? (
-                <span className="field__hint field__hint--ok">
-                  按选中的程序记下安装根：{pickedExe}
-                </span>
-              ) : null}
-              {probeText('installRoot')}
-            </label>
+              }
+            />
 
             {/*
               手打路径正是用户抱怨的那一步，所以「重新检测」摆在两个字段正下方：
@@ -573,6 +616,8 @@ export function SettingsDialog() {
             {redetectError ? (
               <span className="field__hint field__hint--danger">{redetectError}</span>
             ) : null}
+
+            <WorkbenchHealth key={state.activeProfile ?? 'none'} profile={state.activeProfile} />
 
             {/* 检测结论就地读：四行就是用户真正要判断的东西，别塞进 toast 里一闪而过 */}
             {detected ? (
@@ -644,7 +689,6 @@ export function SettingsDialog() {
 
           {section === 'install' ? (
             <div className="settings__group">
-              <div className="section-title">安装与网络</div>
 
             <label className="field">
               <span className="field__label">registry</span>
@@ -667,18 +711,19 @@ export function SettingsDialog() {
                   onChange={(e) => {
                     // 输入一变，上一次的测试结果就不再对应现在的输入了，直接清掉
                     setProxyResult(null)
+                    setProxyEdited(true)
                     set('proxy', e.target.value)
                   }}
                   spellCheck={false}
-                  placeholder="http://127.0.0.1:65535"
+                  placeholder="留空使用直连"
                   aria-label="代理端口或地址"
                 />
                 <button
                   type="button"
                   className="btn btn--sm"
                   onClick={() => void testProxy()}
-                  disabled={proxyTesting}
-                  title="用这个地址试一次，看能不能通、延迟多少毫秒"
+                  disabled={proxyTesting || !draft.proxy?.trim()}
+                  title="仅测试已填写的代理地址"
                 >
                   {proxyTesting ? <span className="spinner spinner--sm" /> : null}
                   {proxyTesting ? '测试中…' : '测试'}
@@ -693,7 +738,7 @@ export function SettingsDialog() {
                 <span className="pxtest pxtest--busy" role="status">
                   <span className="spinner spinner--sm" />
                   <span className="pxtest__text">
-                    正在连 {(draft.proxy ?? "").trim() || '直连'}…
+                    正在测试代理…
                   </span>
                 </span>
               ) : null}
@@ -794,7 +839,6 @@ export function SettingsDialog() {
 
           {section === 'general' ? (
             <div className="settings__group">
-              <div className="section-title">常规</div>
               <UpdateReminderSettings />
 
               <label className="field">
@@ -865,7 +909,7 @@ export function SettingsDialog() {
               </div>
             </div>
           ) : null}
-            </div>
+            </section>
           </div>
 
           {err ? (

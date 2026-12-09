@@ -29,7 +29,7 @@
  * 3. **幂等**。runtime.json 与源一致就直接返回，一个字节都不拷 —— 用户点第二次
  *    「补全」不该再等十几秒。
  * 4. **进度必须是真的**。257 MB / 六千多个文件，实测十几秒；没有进度的按钮和卡死
- *    没有区别。所以这里不用 `fs.cp`（它不给回调），改成先走一遍算出总量、再逐个拷。
+ *    没有区别。所以这里不用 `fs.cp`（它不给回调），改成先走一遍算出总量、再用小批次拷。
  */
 
 import { copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
@@ -57,6 +57,8 @@ const MARKER = '.dsh-console-provision.json'
 
 const ALL_PARTS: RuntimePayloadPart[] = ['node', 'pnpm', 'python']
 const PROBE_SAMPLE_BYTES = 64 * 1024
+const METADATA_BATCH = 32
+const COPY_BATCH = 8
 const VERIFY_BATCH = 24
 
 /** 每块载荷在 dependencies 下的目录名 */
@@ -218,24 +220,29 @@ async function planCopy(sourceDir: string, parts: RuntimePayloadPart[]): Promise
     seen.add(real)
 
     const kids = await readdir(cur.abs)
-    for (const name of kids) {
-      const abs = join(cur.abs, name)
-      const rel = `${cur.rel}/${name}`
-      let info = await lstat(abs)
-      // 文件链接拷为实体文件；坏链接视为不完整而非悄悄遗漏。
-      if (info.isSymbolicLink()) info = await stat(abs)
-      if (info.isDirectory()) {
-        entries.push({ rel, kind: 'dir', size: 0 })
-        stack.push({ abs, rel })
-      } else if (info.isFile()) {
-        entries.push({ rel, kind: 'file', size: info.size })
-        totalBytes += info.size
-        totalFiles += 1
-        for (const part of parts) {
-          if (rel.startsWith(`${PART_DIR[part]}/`)) {
-            parts_[part].bytes += info.size
-            parts_[part].files += 1
-            break
+    for (let start = 0; start < kids.length; start += METADATA_BATCH) {
+      const batch = await Promise.all(kids.slice(start, start + METADATA_BATCH).map(async (name) => {
+        const abs = join(cur.abs, name)
+        const rel = `${cur.rel}/${name}`
+        let info = await lstat(abs)
+        // 文件链接拷为实体文件；坏链接视为不完整而非悄悄遗漏。
+        if (info.isSymbolicLink()) info = await stat(abs)
+        return { abs, rel, info }
+      }))
+      for (const { abs, rel, info } of batch) {
+        if (info.isDirectory()) {
+          entries.push({ rel, kind: 'dir', size: 0 })
+          stack.push({ abs, rel })
+        } else if (info.isFile()) {
+          entries.push({ rel, kind: 'file', size: info.size })
+          totalBytes += info.size
+          totalFiles += 1
+          for (const part of parts) {
+            if (rel.startsWith(`${PART_DIR[part]}/`)) {
+              parts_[part].bytes += info.size
+              parts_[part].files += 1
+              break
+            }
           }
         }
       }
@@ -286,8 +293,7 @@ async function verifyProbes(source: string, target: string, parts: RuntimePayloa
   }
 }
 
-async function verifyCopiedSizes(staging: string, entries: PlannedEntry[]): Promise<void> {
-  const files = entries.filter((entry) => entry.kind === 'file')
+async function verifyCopiedSizes(staging: string, files: PlannedEntry[]): Promise<void> {
   for (let start = 0; start < files.length; start += VERIFY_BATCH) {
     const batch = await Promise.allSettled(files.slice(start, start + VERIFY_BATCH).map(async ({ rel, size }) => {
       const info = await lstat(join(staging, rel))
@@ -617,13 +623,19 @@ async function runProvision(opts?: {
       }
     }
 
-    for (const entry of plan.entries) {
-      if (entry.kind !== 'file') continue
-      const src = join(info.dir, entry.rel)
-      const dst = join(staging, entry.rel)
-      await copyFile(src, dst)
-      copiedBytes += entry.size
-      copiedFiles += 1
+    const files = plan.entries.filter((entry) => entry.kind === 'file')
+    const sourceDir = info.dir
+    const stagingDir = staging
+    for (let start = 0; start < files.length; start += COPY_BATCH) {
+      const batch = files.slice(start, start + COPY_BATCH)
+      // 等本批所有写入收尾后才允许清理 staging；失败不会留下后台写入。
+      const results = await Promise.allSettled(batch.map(({ rel }) =>
+        copyFile(join(sourceDir, rel), join(stagingDir, rel))
+      ))
+      const failure = results.find((result) => result.status === 'rejected')
+      if (failure) throw failure.reason
+      for (const entry of batch) copiedBytes += entry.size
+      copiedFiles += batch.length
 
       /* 节流：六千多个文件，每个都发一次 IPC 会把渲染层打满。
        * 120ms 一次（约 8 帧/秒）已经足够顺，再密人眼看不出区别。 */
@@ -636,7 +648,7 @@ async function runProvision(opts?: {
           totalBytes: plan.totalBytes,
           copiedFiles,
           totalFiles: plan.totalFiles,
-          current: entry.rel,
+          current: batch.at(-1)?.rel ?? null,
           message: `正在拷运行时：${copiedFiles}/${plan.totalFiles} 个文件（${mb(copiedBytes)} / ${mb(plan.totalBytes)}）`
         })
       }
@@ -672,7 +684,7 @@ async function runProvision(opts?: {
       message: '正在校验拷完的文件…'
     })
 
-    await verifyCopiedSizes(staging, plan.entries)
+    await verifyCopiedSizes(staging, files)
     await verifyProbes(info.dir, staging, parts)
     if (allParts && !(await matchingProbe(join(info.dir, RUNTIME_JSON), join(staging, RUNTIME_JSON)))) {
       throw new Error(`复制后 ${RUNTIME_JSON} 内容不匹配`)
