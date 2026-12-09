@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDownToLine, ChevronRight, CircleCheck, CircleX, Copy, FolderOpen, Info, Search, TriangleAlert } from 'lucide-react'
 import type { ActivityEntry, ActivitySource } from '../../../shared/types'
 import { api, toMessage } from '../api'
@@ -6,7 +6,6 @@ import { displayLogLevel, LOG_LEVEL_LABELS, type LogLevel } from '../lib/log-lev
 import { useConsole } from '../lib/store'
 import { HISTORY_STATUS, operationHistoryMatches, readOperationHistory, type OperationHistoryState } from '../lib/operation-history'
 import { OperationHistoryRow } from './OperationHistory'
-import '../styles/logdrawer.css'
 
 const SOURCES: Record<ActivitySource, string> = {
   app: '应用', environment: '环境', network: '网络', updates: '版本检查', operations: '插件操作'
@@ -36,6 +35,8 @@ export function LogDrawer() {
   const [ready, setReady] = useState(false)
   const [error, setError] = useState('')
   const [hiddenThrough, setHiddenThrough] = useState(0)
+  const copyHintId = useId()
+  const focusLogOnOpen = useRef(false)
   const scrollBox = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -72,6 +73,7 @@ export function LogDrawer() {
   ), [operations, hiddenThrough, operationStatus, query])
 
   const viewLogs = (id: string) => {
+    focusLogOnOpen.current = true
     setMode('log')
     setSource('operations')
     setLevel('')
@@ -81,7 +83,12 @@ export function LogDrawer() {
 
   useLayoutEffect(() => {
     const box = scrollBox.current
-    if (mode === 'log' && follow && box) box.scrollTop = box.scrollHeight
+    if (mode !== 'log' || !box) return
+    if (focusLogOnOpen.current) {
+      box.focus({ preventScroll: true })
+      focusLogOnOpen.current = false
+    }
+    if (follow) box.scrollTop = box.scrollHeight
   }, [follow, visible, mode])
 
   const copy = async () => {
@@ -109,11 +116,16 @@ export function LogDrawer() {
             onClick={() => void actions.cancelOp()}>取消操作</button> : null}
           {!state.op && state.lastResult?.restartRequired ? <button type="button" className="btn btn--sm btn--primary"
             onClick={() => void actions.restartDsh()}>重启 DSH</button> : null}
-          {mode === 'log' ? <button type="button" className="btn btn--sm" title="复制当前筛选结果（可能包含本地信息）"
-            onClick={() => void copy()} disabled={!visible.length}><Copy size={14} aria-hidden="true" /> 复制原始日志</button> : null}
+          {mode === 'log' ? <>
+            <span id={copyHintId} className="sr-only">复制当前筛选结果，可能包含本地信息。</span>
+            <button type="button" className="btn btn--sm" aria-describedby={copyHintId}
+              title="复制当前筛选结果（可能包含本地信息）" onClick={() => void copy()} disabled={!visible.length}>
+              <Copy size={14} aria-hidden="true" /> 复制原始日志
+            </button>
+          </> : null}
           <button type="button" className="btn btn--sm" onClick={() => void api().activityOpenFolder()
             .catch((err) => actions.toast('error', '无法打开日志目录', toMessage(err)))}>
-            <FolderOpen size={15} /> 日志目录
+            <FolderOpen size={15} aria-hidden="true" /> 日志目录
           </button>
         </div>
       </header>
@@ -145,11 +157,14 @@ export function LogDrawer() {
           {Object.entries(HISTORY_STATUS).map(([key, value]) => <option value={key} key={key}>{value}</option>)}
         </select>}
       </div>
-      {mode === 'history' ? <div className="activity-table" tabIndex={0} aria-label="操作历史列表">
+      {mode === 'history' ? <div className="activity-table" role="region" tabIndex={0} aria-label="操作历史列表" aria-busy={!ready}>
         <div className="activity-head activity-grid history-grid"><span>时间</span><span>配置</span><span>结果</span><span>操作</span></div>
         {visibleOperations.map((item) => <OperationHistoryRow key={item.id} item={item} viewLogs={viewLogs} notify={actions.toast} />)}
-        {ready && !visibleOperations.length ? <p className="activity-empty">{error || '没有匹配的操作'}</p> : null}
-      </div> : <div className="activity-table" ref={scrollBox} tabIndex={0} aria-label="事件列表" onScroll={() => {
+        {!ready && !visibleOperations.length ? <p className="activity-empty" role="status">正在读取日志…</p> :
+          ready && !visibleOperations.length ? <p className="activity-empty" role={error ? 'alert' : undefined}>
+          {error || '没有匹配的操作'}
+        </p> : null}
+      </div> : <div className="activity-table" role="region" ref={scrollBox} tabIndex={0} aria-label="实时日志列表" aria-busy={!ready} onScroll={() => {
         const box = scrollBox.current
         if (mode === 'log' && box && box.scrollHeight - box.scrollTop - box.clientHeight > 24) setFollow(false)
       }}>
@@ -175,7 +190,10 @@ export function LogDrawer() {
             </details>
           )
         })}
-        {ready && !visible.length ? <p className="activity-empty">{error || '没有匹配的日志'}</p> : null}
+        {!ready && !visible.length ? <p className="activity-empty" role="status">正在读取日志…</p> :
+          ready && !visible.length ? <p className="activity-empty" role={error ? 'alert' : undefined}>
+          {error || '没有匹配的日志'}
+        </p> : null}
       </div>}
       <footer className="activity-foot">
         {mode === 'log' ? <button type="button" className="btn btn--sm btn--ghost" onClick={() => setFollow(true)} disabled={follow}>

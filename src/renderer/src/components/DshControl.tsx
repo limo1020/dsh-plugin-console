@@ -4,19 +4,25 @@ import { useConsole } from '../lib/store'
 import type { DshStatusView } from '../lib/useDshStatus'
 
 export function DshControl({ view }: { view: DshStatusView }) {
-  const { actions } = useConsole()
-  const [busy, setBusy] = useState(false)
+  const { actions, state } = useConsole()
+  const [busy, setBusy] = useState<'toggle' | 'restart' | null>(null)
   const { status, phase } = view
   const running = phase === 'ready' && status?.running === true
   const label = phase === 'loading' ? '读取 DSH 状态…' : phase === 'error' ? 'DSH 状态未知' : running ? 'DSH 运行中' : 'DSH 未运行'
   const command = running ? '退出 DSH' : '启动 DSH'
-  const onAction = async () => {
-    setBusy(true)
+  const onAction = async (kind: 'toggle' | 'restart') => {
+    if (busy || state.op) return
+    setBusy(kind)
     try {
-      const result = await (running ? actions.stopDsh() : actions.startDsh())
-      if (result) view.push(result.status)
+      if (kind === 'restart') {
+        await actions.restartDsh()
+        await view.reload()
+      } else {
+        const result = await (running ? actions.stopDsh() : actions.startDsh())
+        if (result) view.push(result.status)
+      }
     } finally {
-      setBusy(false)
+      setBusy(null)
     }
   }
   return (
@@ -29,13 +35,18 @@ export function DshControl({ view }: { view: DshStatusView }) {
         </span> : null}
       </div>
       <div className="dshctl__actions">
-        <button type="button" className="btn btn--sm btn--ghost" onClick={() => void onAction()}
-          title={command} disabled={busy || phase !== 'ready'}>
-          {busy ? <span className="spinner spinner--sm" /> : running ? <Square size={11} /> : <Play size={12} />}
+        <button type="button" className="btn btn--sm btn--ghost" onClick={() => void onAction('toggle')}
+          title={command} disabled={!!busy || !!state.op || phase !== 'ready'}>
+          {busy === 'toggle' ? <span className="spinner spinner--sm" /> : running ? <Square size={11} /> : <Play size={12} />}
           {command}
         </button>
+        <button type="button" className="btn btn--sm btn--ghost" onClick={() => void onAction('restart')}
+          title="重启 DSH" disabled={!!busy || !!state.op || !running}>
+          {busy === 'restart' ? <span className="spinner spinner--sm" /> : <RefreshCw size={12} aria-hidden="true" />}
+          重启 DSH
+        </button>
         <button type="button" className="icon-btn dshctl__refresh" onClick={() => void view.reload()}
-          disabled={busy || phase === 'loading'} title="重新检测 DSH 状态" aria-label="重新检测 DSH 状态">
+          disabled={!!busy || phase === 'loading'} title="重新检测 DSH 状态" aria-label="重新检测 DSH 状态">
           <RefreshCw size={12} />
         </button>
       </div>

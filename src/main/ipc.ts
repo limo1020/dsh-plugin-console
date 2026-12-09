@@ -1,7 +1,16 @@
 import { app, BrowserWindow, clipboard, ipcMain, shell, dialog } from 'electron'
 import { existsSync, statSync } from 'node:fs'
-import { dirname, isAbsolute } from 'node:path'
+import { constants as fsConstants } from 'node:fs'
+import { open } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { CH, EV } from '../shared/ipc'
+import { MAX_STARTUP_EVIDENCE_BYTES } from '../shared/startup-evidence'
+import type { StartupReview } from '../shared/startup-review'
+import { parseStartupEvidence } from './engine/startup-evidence'
+import {
+  captureStartupSnapshot, compareStartupSnapshots, getStartupBaseline, saveSuccessfulStartupBaseline, startupConfigurationChanged,
+  type StartupBaseline, type StartupSnapshot
+} from './engine/startup-baseline'
 import type {
   AppSettings,
   DshStatus,
@@ -226,10 +235,73 @@ function stateOf(win: BrowserWindow): WindowState {
   }
 }
 
+function summarizeStartupReview(snapshot: StartupSnapshot, baseline: StartupBaseline | null): StartupReview {
+  return {
+    fingerprint: snapshot.fingerprint,
+    currentCount: snapshot.plugins.length,
+    baseline: baseline ? { observedAt: baseline.evidence.observedAt, kind: baseline.evidence.kind, pluginCount: baseline.plugins.length } : null,
+    configurationChanged: baseline ? startupConfigurationChanged(baseline, snapshot) : null,
+    differences: baseline ? compareStartupSnapshots(baseline, snapshot) : []
+  }
+}
+
+async function inspectStartupProfile(profile: string) {
+  requireProfileName(profile)
+  if (!env.listProfileNames().includes(profile)) throw new Error('当前 DSH 配置已不存在')
+  const dir = env.getProfileDir(profile)
+  const home = env.getDshHome()
+  const snapshot = await captureStartupSnapshot(dir, home, (canonicalDir) =>
+    inventory.listPluginsAtDirectory(profile, canonicalDir, { strict: true }))
+  if (env.getProfileDir(profile) !== dir || env.getDshHome() !== home) throw new Error('配置目录已更改，请重新核对')
+  return { dir, home, snapshot }
+}
+
 export function registerIpc(): void {
   onActivity((entries) => broadcast(EV.activity, entries))
   activity('app', 'info', `DSH 插件台 ${app.getVersion()} 已启动`, { detail: `Electron ${process.versions.electron} · ${process.platform} ${process.arch}` })
   handleConsoleIpc(CH.activityList, () => activityList())
+  handleConsoleIpc(CH.startupPickEvidence, async (event, profile: string) => {
+    requireProfileName(profile)
+    const opts: Electron.OpenDialogOptions = {
+      title: '选择 DSH 启动报告',
+      defaultPath: join(env.getDshHome(), 'logs'),
+      properties: ['openFile'],
+      filters: [{ name: '启动报告', extensions: ['log', 'json'] }]
+    }
+    const win = BrowserWindow.fromWebContents(event.sender)
+    const result = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+    const file = result.filePaths[0]
+    if (result.canceled || !file) return null
+    // Renderer cannot pass a path. Bound reads even if the selected file grows.
+    const handle = await open(file, fsConstants.O_RDONLY | (process.platform === 'win32' ? 0 : fsConstants.O_NONBLOCK))
+    try {
+      const info = await handle.stat()
+      if (!info.isFile()) return { status: 'unavailable', reason: 'invalid' } as const
+      if (info.size > MAX_STARTUP_EVIDENCE_BYTES) return { status: 'unavailable', reason: 'too-large' } as const
+      const data = Buffer.alloc(MAX_STARTUP_EVIDENCE_BYTES + 1)
+      let length = 0
+      while (length < data.length) {
+        const { bytesRead } = await handle.read(data, length, data.length - length, length)
+        if (!bytesRead) break
+        length += bytesRead
+      }
+      if (length > MAX_STARTUP_EVIDENCE_BYTES) return { status: 'unavailable', reason: 'too-large' } as const
+      return parseStartupEvidence(data.subarray(0, length).toString('utf8'), profile, basename(file))
+    } finally { await handle.close() }
+  })
+  handleConsoleIpc(CH.startupReview, async (_event, profile: string) => {
+    const { dir, snapshot } = await inspectStartupProfile(profile)
+    return summarizeStartupReview(snapshot, getStartupBaseline(app.getPath('userData'), dir))
+  })
+  handleConsoleIpc(CH.startupSaveBaseline, async (_event, profile: string, fingerprint: unknown) => {
+    if (typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(fingerprint)) throw new Error('当前配置尚未核对')
+    const { dir, home, snapshot } = await inspectStartupProfile(profile)
+    if (snapshot.fingerprint !== fingerprint) throw new Error('配置已变化，请重新核对，并重新确认 DSH 已正常启动')
+    const saved = saveSuccessfulStartupBaseline(app.getPath('userData'), dir, home, snapshot, {
+      kind: 'manual', observedAt: Date.now(), snapshotFingerprint: fingerprint
+    })
+    return summarizeStartupReview(snapshot, saved)
+  })
   handleConsoleIpc(CH.activityCopy, (_event, text: string) => clipboard.writeText(text))
   handleConsoleIpc(CH.activityOpenFolder, async () => {
     const error = await shell.openPath(app.getPath('userData'))
@@ -594,7 +666,10 @@ export function registerIpc(): void {
   handleConsoleIpc(CH.dshStop, async () => dshproc.stop())
 
   /* 进程状态变了就推给界面：托盘菜单和主界面按钮共用同一份真相 */
-  dshproc.watch((s: DshStatus) => broadcast(EV.dshStatus, s), 4000)
+  dshproc.watch((s: DshStatus) => broadcast(EV.dshStatus, s), () => {
+    const win = BrowserWindow.getFocusedWindow()
+    return !!(win && consoleWindows.has(win.webContents) && win.isVisible() && !win.isMinimized())
+  })
 
   /* ---------------- 清单导出 / 导入 ---------------- */
 

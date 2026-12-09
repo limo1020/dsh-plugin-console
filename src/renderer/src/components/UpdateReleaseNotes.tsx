@@ -23,7 +23,7 @@ export function useUpdateReleaseNotes(rows: ConfirmRequest['updateRows']) {
     if (!plan) return
     let live = true
     const receive = (rows: ReleaseNoteResult[]) => {
-      if (live) setReply({ plan, results: new Map(rows.map((row) => [row.name, row])) })
+      if (live) setReply({ plan, results: new Map((Array.isArray(rows) ? rows : []).map((row) => [row.name, row])) })
     }
     void Promise.resolve().then(() => live ? api().releaseNotes(plan.profile, plan.items) : [])
       .then(receive, () => receive([]))

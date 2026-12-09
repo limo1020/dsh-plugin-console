@@ -1,33 +1,61 @@
-import { useState, type Ref } from 'react'
+import { lazy, Suspense, useMemo, useRef, useState, type Ref } from 'react'
 import { ChevronDown, Download, Plus, RefreshCw, RotateCw, Search, X } from 'lucide-react'
-import { FILTERS, useConsole } from '../lib/store'
+import { FILTERS, isLayerHidden, useConsole } from '../lib/store'
 import { isUpdateTarget } from '../lib/plugin-update-actions'
 import { percentOf } from '../lib/format'
 import { EmptyState } from './EmptyState'
-import { GapStrip, loadsAfterRestart } from './GapStrip'
+import { LibraryOverview } from './LibraryOverview'
 import { PluginRow } from './PluginRow'
-import { ProfilePicker } from './ProfilePicker'
 import { RecoveryOverview } from './RecoveryOverview'
 import { isLocalPluginSource } from '../lib/plugin-view-preferences'
+import { useLibraryScroll } from '../lib/library-scroll'
 import '../styles/plugin-list-filters.css'
 
-export function PluginList({ searchRef, profileRef }: {
+const StartupReviewDialog = lazy(() => import('./StartupReviewDialog'))
+const GapStrip = lazy(() => import('./GapStrip').then(({ GapStrip }) => ({ default: GapStrip })))
+
+export function PluginList({ searchRef }: {
   searchRef: Ref<HTMLInputElement>
-  profileRef: Ref<HTMLSelectElement>
 }) {
   const { state, actions, visible, counts } = useConsole()
+  const scrollerRef = useLibraryScroll({
+    profile: state.activeProfile, filter: state.filter,
+    ready: state.ready && !state.pluginsLoading && !state.pluginsError,
+    searching: state.search.trim().length > 0
+  })
+  const updatesFilter = useRef<HTMLButtonElement>(null)
+  const [startupOpen, setStartupOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [loadMapOpen, setLoadMapOpen] = useState(false)
-  const installed = state.plugins.filter((plugin) => plugin.installed && !plugin.builtin)
-  const loaded = installed.filter(loadsAfterRestart).length
-  const canExport = installed.some((plugin) => plugin.removable &&
-    !isLocalPluginSource(plugin.sourceKind))
+  const { installed, canExport, updateNames, hasUpdateTarget } = useMemo(() => {
+    const installed = []
+    const updateNames: string[] = []
+    let canExport = false
+    let hasUpdateTarget = false
+    for (const plugin of state.plugins) {
+      if (updateNames.length < 2 && plugin.updateAvailable && !isLayerHidden(plugin, state.showBuiltinLayer)) updateNames.push(plugin.name)
+      if (!plugin.installed || plugin.builtin) continue
+      installed.push(plugin)
+      if (!hasUpdateTarget && plugin.profile === state.activeProfile && isUpdateTarget(plugin)) hasUpdateTarget = true
+      if (!canExport && plugin.removable && !isLocalPluginSource(plugin.sourceKind)) canExport = true
+    }
+    return { installed, canExport, updateNames, hasUpdateTarget }
+  }, [state.plugins, state.activeProfile, state.showBuiltinLayer])
   const busy = state.op !== null
   const checking = state.check?.running ?? false
-  const pickable = visible.filter((p) => p.removable).map((p) => p.name)
-  const picks = new Set(state.picks)
-  const selected = state.plugins.filter((p) => picks.has(p.name))
-  const visiblePicks = pickable.filter((name) => picks.has(name)).length
+  const ready = state.ready && !state.pluginsLoading && !state.pluginsError
+  const updateBlocked = !state.activeProfile ? '先选择配置'
+    : !ready ? '插件列表尚未就绪'
+    : busy || checking ? '等待当前操作完成'
+    : !hasUpdateTarget ? '没有可批量更新的插件' : null
+  const pickable = useMemo(() => visible.filter((p) => p.removable).map((p) => p.name), [visible])
+  const picks = useMemo(() => new Set(state.picks), [state.picks])
+  const selected = useMemo(() => picks.size ? state.plugins.filter((p) => picks.has(p.name)) : [], [picks, state.plugins])
+  const visiblePicks = useMemo(() => {
+    let count = 0
+    if (picks.size) for (const name of pickable) if (picks.has(name)) count++
+    return count
+  }, [pickable, picks])
   const hiddenPicks = selected.length - visiblePicks
   const allPicked = pickable.length > 0 && visiblePicks === pickable.length
   const filter = FILTERS.find((view) => view.key === state.filter)
@@ -40,44 +68,31 @@ export function PluginList({ searchRef, profileRef }: {
 
   return (
     <section className="plist" aria-label="插件库">
-      <header className="library-heading">
-        <div className="library-heading__context">
-          <span>配置</span>
-          <ProfilePicker selectRef={profileRef} className="library-profile" />
+      <header className="library-command native-library-command">
+        <div className="library-heading">
+          <h1>插件库</h1>
+          <p key={state.activeProfile ?? ''} aria-live="polite">
+            {state.activeProfile ? `${state.activeProfile === 'desktop' ? '桌面端' : state.activeProfile === 'web' ? 'Web 端' : state.activeProfile} · ${installed.length} 个插件` : '当前无配置'}
+          </p>
         </div>
-        <div className="library-heading__main">
-          <div>
-            <h1>插件库</h1>
-            <div className="library-summary">
-              {!state.ready ? <span>正在检测 DSH 环境…</span> : <>
-                <span><strong>{installed.length}</strong> 个已安装</span>
-                <span aria-hidden="true">·</span>
-                {installed.length ? (
-                  <details className="library-loadmap" open={loadMapOpen}
-                    onToggle={(event) => setLoadMapOpen(event.currentTarget.open)}>
-                    <summary><strong>{loaded}</strong> 个将在重启后加载 <ChevronDown size={13} aria-hidden="true" /></summary>
-                    {loadMapOpen ? <div className="library-loadmap__body">
-                      <p>加载顺序 · 点击方块查看插件</p>
-                      <GapStrip plugins={installed} onPick={(rec) => {
-                        actions.setSearch('')
-                        actions.setFilter('all')
-                        actions.select(rec.id)
-                        setLoadMapOpen(false)
-                      }} />
-                      <p>{loaded} 个将加载 · {installed.length - loaded} 个不加载</p>
-                    </div> : null}
-                  </details>
-                ) : <span>0 个将在重启后加载</span>}
-              </>}
-            </div>
-          </div>
-          <button type="button" className="btn btn--primary library-heading__install" onClick={() => actions.setView('install')}>
-            <Plus size={16} /> 安装插件
+        <div className="library-tools">
+          <button type="button" className="btn btn--primary native-install" onClick={() => actions.setView('install')}>
+            <Plus size={16} aria-hidden="true" /> 安装插件
+          </button>
+          <button type="button" className="btn" disabled={busy || checking || !state.plugins.length}
+            onClick={() => void actions.checkUpdates()}>
+            {checking ? <span className="spinner spinner--sm" aria-hidden="true" /> : <RefreshCw size={15} aria-hidden="true" />}
+            {checking ? '检查中…' : '检查更新'}
+          </button>
+          <button type="button" className="btn" onClick={() => void actions.loadPlugins()}
+            disabled={state.pluginsLoading || busy || checking || !state.activeProfile}>
+            <RotateCw size={15} aria-hidden="true" /> 刷新列表
+          </button>
+          <button type="button" className="btn" onClick={() => void exportManifest()}
+            disabled={exporting || !ready || !state.activeProfile || !canExport}>
+            <Download size={15} aria-hidden="true" /> {exporting ? '正在导出…' : '导出清单'}
           </button>
         </div>
-      </header>
-
-      <div className="library-command">
         <div className="library-search">
           <Search size={16} aria-hidden="true" />
           <input ref={searchRef} type="search" className="input" value={state.search} maxLength={256}
@@ -94,40 +109,56 @@ export function PluginList({ searchRef, profileRef }: {
           {state.search ? <button type="button" className="icon-btn" title="清空搜索" aria-label="清空搜索"
             onClick={() => actions.setSearch('')}><X size={14} /></button> : <kbd className="kbd" aria-hidden="true">Ctrl K</kbd>}
         </div>
-        <div className="library-tools">
-          <button type="button" className="btn btn--sm" disabled={busy || checking || !state.plugins.length}
-            onClick={() => void actions.checkUpdates()}>
-            {checking ? <span className="spinner spinner--sm" /> : <RefreshCw size={14} />}
-            {checking ? (state.check?.automatic ? '自动检查中…' : '检查中…') : '检查更新'}
-          </button>
-          {counts.updatable ? <button type="button" className="btn btn--sm" disabled={busy || checking}
-            onClick={() => void actions.updateAll()}>更新全部</button> : null}
-          <button type="button" className="icon-btn" onClick={() => void actions.loadPlugins()}
-            title="刷新插件列表" aria-label="刷新插件列表" disabled={state.pluginsLoading || !state.activeProfile}>
-            <RotateCw size={15} strokeWidth={1.7} />
-          </button>
-          <button type="button" className="icon-btn" onClick={() => void exportManifest()}
-            title="导出清单" aria-label="导出清单" disabled={exporting || !canExport}>
-            <Download size={16} strokeWidth={1.7} />
-          </button>
-        </div>
-      </div>
+      </header>
 
+      <LibraryOverview key={state.activeProfile ?? ''} count={counts.updatable} names={updateNames}
+        ready={ready} hasProfile={Boolean(state.activeProfile)} updateBlocked={updateBlocked}
+        onUpdateAll={() => void actions.updateAll()}
+        onUpdates={() => {
+          actions.setSearch('')
+          actions.setFilter('updatable')
+          updatesFilter.current?.focus({ preventScroll: true })
+        }} />
       <div className="library-controls">
+        <h2 className="library-section-heading">{state.filter === 'all' ? '已安装' : filter?.label ?? '插件'}</h2>
         <nav className="library-tabs" aria-label="插件筛选">
           {FILTERS.map((item) => (
-            <button type="button" key={item.key} className="library-tabs__item"
+            <button type="button" key={item.key} ref={item.key === 'updatable' ? updatesFilter : undefined} className="library-tabs__item"
               aria-pressed={state.filter === item.key} onClick={() => actions.setFilter(item.key)} title={item.hint}>
-              {item.label}<span className="library-tabs__count mono">{counts[item.key]}</span>
+              {item.label}{item.key === 'updatable' && counts.updatable > 0 ? <span className="library-tabs__count mono">{counts.updatable}</span> : null}
             </button>
           ))}
         </nav>
-        <RecoveryOverview key={state.activeProfile ?? ''} />
+        <div className="studio-library-utilities">
+          <details className="library-loadmap" open={loadMapOpen}
+            onToggle={(event) => setLoadMapOpen(event.currentTarget.open)}>
+            <summary>加载顺序 <ChevronDown size={13} aria-hidden="true" /></summary>
+            {loadMapOpen ? <div className="library-loadmap__body">
+              {installed.length ? <Suspense fallback={<span role="status">正在打开加载顺序…</span>}>
+                <GapStrip plugins={installed} onPick={(rec) => {
+                  actions.setSearch('')
+                  actions.setFilter('all')
+                  actions.select(rec.id)
+                  setLoadMapOpen(false)
+                }} />
+              </Suspense> : <p>还没有可显示的插件。</p>}
+            </div> : null}
+          </details>
+          <RecoveryOverview key={state.activeProfile ?? ''} />
+          <button type="button" className="btn btn--sm btn--ghost" disabled={!state.activeProfile}
+            onClick={() => setStartupOpen(true)}>启动诊断</button>
+          {startupOpen && state.activeProfile ? <Suspense fallback={<span role="status">正在打开诊断…</span>}>
+            <StartupReviewDialog key={state.activeProfile} profile={state.activeProfile} installed={installed} onClose={() => setStartupOpen(false)} />
+          </Suspense> : null}
+        </div>
       </div>
 
       {checking ? (
         <div className="library-progress" role="status">
-          <progress max={100} value={progress} aria-label="检查进度" />
+          <div className="native-check-meter" role="progressbar" aria-label="检查版本进度"
+            aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}>
+            <span style={{ transform: `scaleX(${progress / 100})` }} />
+          </div>
           <span className="truncate">{state.progress?.name || '正在查询版本'}</span>
           <span className="mono">{state.check?.done} / {state.check?.total}</span>
         </div>
@@ -163,11 +194,13 @@ export function PluginList({ searchRef, profileRef }: {
                 actions.setPicks([...current])
               }} />
           </span>
-          <span role="columnheader">插件</span>
-          <span role="columnheader">版本</span>
+          <span role="columnheader" className="library-table__name">插件名称</span>
+          <span role="columnheader" className="prow__source-cell">来源</span>
+          <span role="columnheader">已安装</span>
+          <span role="columnheader">可用版本</span>
           <span role="columnheader">状态</span>
         </div>
-        <div className="plist__body" role="rowgroup">
+        <div ref={scrollerRef} className="plist__body" role="rowgroup">
           {!state.ready || (state.pluginsLoading && !state.plugins.length) ? (
             <div className="library-loading" role="status"><span className="spinner" />正在读取插件…</div>
           ) : state.pluginsError ? (
@@ -185,7 +218,8 @@ export function PluginList({ searchRef, profileRef }: {
               action={state.search ? { label: '清空搜索', onClick: () => actions.setSearch('') } : undefined} />
           ) : visible.map((rec) => (
             <PluginRow key={rec.id} rec={rec} selected={state.selectedId === rec.id}
-              picked={picks.has(rec.name)} onTogglePick={actions.togglePick} />
+              picked={picks.has(rec.name)} localOnly={state.localInventoryIcons}
+              onSelect={actions.select} onTogglePick={actions.togglePick} />
           ))}
         </div>
       </div>

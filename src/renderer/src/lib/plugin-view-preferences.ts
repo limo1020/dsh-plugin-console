@@ -13,6 +13,10 @@ export const DEFAULT_PLUGIN_VIEW: PluginViewPreferences = { filter: 'all', searc
 const MAX_SEARCH = 256
 const FAVORITES_KEY = 'dsh-console:market-favorites:v1'
 const FAVORITES_LIMIT = 2000
+const FAVORITE_KEY_LIMIT = 1024
+const PROFILE_RAW_LIMIT = 4096
+// A JSON-escaped UTF-16 code unit can occupy six characters.
+const FAVORITES_RAW_LIMIT = 2 + FAVORITES_LIMIT * (FAVORITE_KEY_LIMIT * 6 + 3)
 type LocalStore = Pick<Storage, 'getItem' | 'setItem'>
 
 export function localPreferencesStorage(): LocalStore | null {
@@ -24,12 +28,16 @@ const filterKeyFor = (profile: string): string => `dsh-console:plugin-view:v1:${
 export function readPluginView(storage: LocalStore | null, profile: string | null): PluginViewPreferences {
   if (!profile) return DEFAULT_PLUGIN_VIEW
   try {
-    const value = JSON.parse(storage?.getItem(filterKeyFor(profile)) ?? 'null')
-    if (!value || typeof value !== 'object') return DEFAULT_PLUGIN_VIEW
+    const raw = storage?.getItem(filterKeyFor(profile))
+    if (!raw || raw.length > PROFILE_RAW_LIMIT) return DEFAULT_PLUGIN_VIEW
+    const value: unknown = JSON.parse(raw)
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return DEFAULT_PLUGIN_VIEW
+    const filter = 'filter' in value ? value.filter : undefined
+    const search = 'search' in value ? value.search : undefined
     return {
-      filter: FILTER_KEYS.find((key) => key === value.filter) ?? 'all',
-      search: typeof value.search === 'string' ? value.search.slice(0, MAX_SEARCH) : '',
-      showBuiltinLayer: value.showBuiltinLayer === true
+      filter: FILTER_KEYS.find((key) => key === filter) ?? 'all',
+      search: typeof search === 'string' ? search.slice(0, MAX_SEARCH) : '',
+      showBuiltinLayer: 'showBuiltinLayer' in value && value.showBuiltinLayer === true
     }
   } catch {
     return DEFAULT_PLUGIN_VIEW
@@ -56,10 +64,12 @@ export function favoriteKey(entry: Pick<MarketEntry, 'name' | 'owner' | 'npm'>):
 
 export function readFavorites(storage: LocalStore | null): Set<string> {
   try {
-    const value = JSON.parse(storage?.getItem(FAVORITES_KEY) ?? 'null')
+    const raw = storage?.getItem(FAVORITES_KEY)
+    if (!raw || raw.length > FAVORITES_RAW_LIMIT) return new Set()
+    const value: unknown = JSON.parse(raw)
     if (Array.isArray(value)) {
       return new Set(value.slice(0, FAVORITES_LIMIT).filter((item) =>
-        typeof item === 'string' && item.length > 0 && item.length <= 1024))
+        typeof item === 'string' && item.length > 0 && item.length <= FAVORITE_KEY_LIMIT))
     }
   } catch { /* optional renderer preference */ }
   return new Set()

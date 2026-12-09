@@ -618,8 +618,10 @@ export interface DshStatus {
   pids: number[]
   exePath: string | null
   installRoot: string | null
-  /** 探测时间戳（毫秒） */
+  /** 探测开始时间戳（毫秒） */
   checkedAt: number
+  /** 未能读到进程列表。此时 running 不可用于判断是否启动、退出。 */
+  probeError?: string
 }
 
 export interface DshActionResult {

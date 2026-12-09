@@ -1,0 +1,26 @@
+.prow > .prow__main > .prow__identity {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1px;
+}
+
+.prow__titleline {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+}
+
+.prow .prow__titleline .prow__name {
+  min-width: 0;
+  padding-block: 0;
+}
+
+.prow__desc {
+  display: block;
+  min-width: 0;
+  color: var(--fg-2);
+  font: var(--fs-xs)/1.35 var(--font-ui);
+}

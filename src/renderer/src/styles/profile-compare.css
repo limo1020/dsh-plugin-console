@@ -5,7 +5,7 @@
   gap: 16px;
   min-height: 0;
   min-width: 0;
-  padding: 25px var(--workspace-inset) 16px;
+  padding: var(--workspace-top) var(--workspace-inset) 16px;
   overflow: auto;
 }
 

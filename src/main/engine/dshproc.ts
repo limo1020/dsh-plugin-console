@@ -3,7 +3,7 @@
  *
  * 为什么不用 Electron 的 app.relaunch：插件装完要重启的是**被管理的那个 DSH**，
  * 也就是装在 `env.getInstallRoot()`（用户机器上 D:\Dowloads\DeepSeekHarness）里的
- * 那个桌面端，跟当前跑这个插件台的进程没有父子关系，只能靠 exe 路径找、靠 taskkill 关。
+ * 那个桌面端。进程名只能用于筛候选，结束进程前必须校验完整可执行文件路径。
  *
  * 三个坑：
  *   1. exe 名带空格（`DeepSeek Harness.exe`），比路径字符串更稳；
@@ -26,7 +26,6 @@ import type { DshActionResult, DshStatus } from '../../shared/types'
  * ------------------------------------------------------------------ */
 
 const TASKLIST = 'tasklist.exe'
-const TASKKILL = 'taskkill.exe'
 const POWERSHELL = 'powershell.exe'
 
 /** 启动后确认进程真的起来的轮询参数 */
@@ -153,12 +152,6 @@ function safeInstallRoot(): string | null {
  * 进程枚举
  * ------------------------------------------------------------------ */
 
-interface ProcList {
-  pids: number[]
-  /** 从列表里看到的、匹配到目标 exe 的可执行文件名 */
-  imageName: string | null
-}
-
 /** 跑一个命令并把 stdout 收全；失败/超时返回 null，永不抛 */
 function runCapture(
   file: string,
@@ -211,111 +204,131 @@ function runCapture(
     }, timeoutMs)
 
     child.once('error', () => finish(null))
-    child.once('close', (code) => finish({ code, stdout: out }))
+    child.once('close', (code) => finish(oversized ? null : { code, stdout: out }))
   })
 }
 
-/** 用 tasklist 解析 CSV，找 Image Name 等于 target 的 PID */
-async function pidsViaTasklist(target: string): Promise<ProcList> {
-  const res = await runCapture(TASKLIST, ['/FO', 'CSV', '/NH'], 10000)
-  if (!res || !res.stdout) return { pids: [], imageName: null }
-
+/** A successful tasklist with no matching rows is a real stopped state. */
+async function pidsViaTasklist(target: string): Promise<number[] | null> {
+  const res = await runCapture(TASKLIST, ['/FI', `IMAGENAME eq ${target}`, '/FO', 'CSV', '/NH'], 4000)
+  if (!res || res.code !== 0) return null
   const want = target.toLowerCase()
-  const pids: number[] = []
-  const seen = new Set<number>()
-  let matchedName: string | null = null
-
+  const pids = new Set<number>()
   for (const line of res.stdout.split(/\r?\n/)) {
-    const t = line.trim()
-    if (!t) continue
-    // "DeepSeek Harness.exe","35524","Console","1","234,136 K"
-    const cols = t.split('","')
-    if (cols.length < 2) continue
-    const name = cols[0]!.replace(/^"/, '').replace(/"$/, '')
-    if (name.toLowerCase() !== want) continue
-    const pidStr = cols[1]!.replace(/"/g, '').replace(/,/g, '').trim()
-    const pid = Number(pidStr)
-    if (!Number.isInteger(pid) || pid <= 0 || seen.has(pid)) continue
-    seen.add(pid)
-    pids.push(pid)
-    matchedName = name
+    const cols = line.trim().split('","')
+    const name = cols[0]?.replace(/^"|"$/g, '').toLowerCase()
+    if (name !== want) continue
+    const pid = Number(cols[1]?.replace(/"/g, '').replace(/,/g, '').trim())
+    if (!Number.isSafeInteger(pid) || pid <= 0) return null
+    pids.add(pid)
   }
-
-  return { pids, imageName: matchedName }
+  return [...pids]
 }
 
-/** PowerShell 兜底：Get-Process -Name '<basename（去 .exe）>' */
-async function pidsViaPowerShell(target: string): Promise<ProcList> {
+/** Fallback only when tasklist fails; an empty successful command means no match. */
+async function pidsViaPowerShell(target: string): Promise<number[] | null> {
   const procName = target.replace(/\.exe$/i, '').replace(/'/g, "''")
-  const script = `Get-Process -Name '${procName}' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id`
-  const res = await runCapture(
-    POWERSHELL,
-    ['-NoProfile', '-NonInteractive', '-Command', script],
-    10000
-  )
-  if (!res || !res.stdout) return { pids: [], imageName: null }
-
-  const pids: number[] = []
-  const seen = new Set<number>()
-  for (const line of res.stdout.split(/\r?\n/)) {
-    const pid = Number(line.trim())
-    if (!Number.isInteger(pid) || pid <= 0 || seen.has(pid)) continue
-    seen.add(pid)
-    pids.push(pid)
+  const script = `$ErrorActionPreference = 'Stop'; Get-Process | Where-Object { $_.ProcessName -eq '${procName}' } | Select-Object -ExpandProperty Id`
+  const res = await runCapture(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', script], 4000)
+  if (!res || res.code !== 0) return null
+  const pids = new Set<number>()
+  for (const line of res.stdout.trim().split(/\s+/)) {
+    if (!line) continue
+    const pid = Number(line)
+    if (!Number.isSafeInteger(pid) || pid <= 0) return null
+    pids.add(pid)
   }
-  return { pids, imageName: pids.length > 0 ? target : null }
+  return [...pids]
 }
 
-/* ------------------------------------------------------------------ *
- * status
- * ------------------------------------------------------------------ */
-
-/** 读一次状态。**绝不抛**。 */
-export async function status(): Promise<DshStatus> {
-  let installRoot: string | null = null
-  try {
-    installRoot = env.getInstallRoot()
-  } catch {
-    installRoot = null
-  }
-
-  const target = locateExePath()
-  const base: DshStatus = {
-    running: false,
-    pids: [],
-    exePath: target,
-    installRoot,
-    checkedAt: Date.now()
-  }
-
-  if (!target) return base
-
-  const imageName = basename(target)
-
-  let list: ProcList = { pids: [], imageName: null }
-  try {
-    list = await pidsViaTasklist(imageName)
-  } catch {
-    list = { pids: [], imageName: null }
-  }
-
-  if (list.pids.length === 0) {
+/**
+ * Pin each process handle before inspecting its image. Kill through that same Process
+ * object (never launch a second command by PID), so an exit/recycled PID cannot turn
+ * a verified candidate into a different process. If any candidate cannot be inspected,
+ * the PowerShell command exits without terminating any candidate.
+ */
+async function inspectCandidates(target: string, pids: number[], terminate: boolean): Promise<number[] | null> {
+  if (pids.length === 0) return []
+  if (pids.some((pid) => !Number.isSafeInteger(pid) || pid < 1 || pid > 0x7fffffff)) return null
+  const quote = (value: string) => `'${value.replace(/'/g, "''")}'`
+  const protectedPids = [process.pid, process.ppid].join(',')
+  const script = `
+$ErrorActionPreference = 'Stop'
+$expected = [IO.Path]::GetFullPath(${quote(target)})
+$terminate = ${terminate ? '$true' : '$false'}
+$matchedProcesses = @()
+$opened = @()
+try {
+  foreach ($candidate in @(${pids.slice().sort((a, b) => b - a).join(',')})) {
+    try { $item = [Diagnostics.Process]::GetProcessById($candidate) }
+    catch [ArgumentException] { continue }
+    catch { exit 1 }
+    $opened += $item
     try {
-      const alt = await pidsViaPowerShell(imageName)
-      if (alt.pids.length > 0) list = alt
-    } catch {
-      /* 兜底也失败就维持空列表 */
+      $null = $item.Handle
+      if ($item.HasExited) { continue }
+      $path = $item.MainModule.FileName
+      if (!$path) { exit 1 }
+      if (![string]::Equals([IO.Path]::GetFullPath($path), $expected, [StringComparison]::OrdinalIgnoreCase)) { continue }
+      if ($terminate -and $candidate -in @(${protectedPids})) { exit 1 }
+      $matchedProcesses += $item
+    } catch { try { if ($item.HasExited) { continue } } catch {}; exit 1 }
+  }
+  foreach ($item in $matchedProcesses) {
+    if ($terminate -and !$item.HasExited) {
+      try { $item.Kill() } catch { if (!$item.HasExited) { exit 1 } }
     }
+    [Console]::WriteLine($item.Id)
   }
+} finally {
+  foreach ($item in $opened) { $item.Dispose() }
+}
+`
+  const encoded = Buffer.from(script, 'utf16le').toString('base64')
+  const res = await runCapture(POWERSHELL, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], 6000)
+  if (!res || res.code !== 0) return null
+  const candidates = new Set(pids)
+  const matched = new Set<number>()
+  for (const entry of res.stdout.trim().split(/\s+/)) {
+    if (!entry) continue
+    if (!/^\d+$/.test(entry) || !candidates.has(Number(entry))) return null
+    matched.add(Number(entry))
+  }
+  return [...matched].sort((a, b) => a - b)
+}
 
-  const pids = list.pids.slice().sort((a, b) => a - b)
-  return {
-    running: pids.length > 0,
-    pids,
-    exePath: target,
-    installRoot,
-    checkedAt: Date.now()
+let pendingStatus: { path: string; result: Promise<DshStatus> } | null = null
+
+/** Cheap advisory scan; mutation paths use inspect() to verify the installation. */
+export function status(): Promise<DshStatus> {
+  return candidateStatus(locateExePath(), safeInstallRoot())
+}
+
+async function candidateStatus(target: string | null, installRoot = safeInstallRoot()): Promise<DshStatus> {
+  const base: DshStatus = { running: false, pids: [], exePath: target, installRoot, checkedAt: Date.now() }
+  if (!target) return base
+  if (pendingStatus?.path === target) return pendingStatus.result
+
+  const result = (async () => {
+    const imageName = basename(target)
+    const pids = (await pidsViaTasklist(imageName)) ?? (await pidsViaPowerShell(imageName))
+    if (pids === null) return { ...base, probeError: '无法读取 DSH 进程状态' }
+    return { ...base, running: pids.length > 0, pids: pids.sort((a, b) => a - b) }
+  })()
+  pendingStatus = { path: target, result }
+  try { return await result }
+  finally { if (pendingStatus?.result === result) pendingStatus = null }
+}
+
+async function inspect(target: string, terminate = false): Promise<DshStatus> {
+  const candidates = await candidateStatus(target)
+  if (candidates.probeError) return candidates
+  if (terminate && locateExePath() !== target) {
+    return { ...candidates, running: false, pids: [], probeError: 'DSH 安装位置已变化，未请求结束进程' }
   }
+  const pids = await inspectCandidates(target, candidates.pids, terminate)
+  if (pids === null) return { ...candidates, running: false, pids: [], probeError: '无法核实 DSH 进程路径，未确认退出状态' }
+  return { ...candidates, running: pids.length > 0, pids }
 }
 
 /* ------------------------------------------------------------------ *
@@ -348,10 +361,10 @@ function resultOf(ok: boolean, message: string, st: DshStatus): DshActionResult 
 }
 
 /** 轮询等到进程出现，或超时 */
-async function waitUntilRunning(timeoutMs: number): Promise<DshStatus | null> {
+async function waitUntilRunning(target: string, timeoutMs: number): Promise<DshStatus | null> {
   const deadline = Date.now() + timeoutMs
   for (;;) {
-    const st = await status()
+    const st = await inspect(target)
     if (st.running) return st
     if (Date.now() >= deadline) return null
     await sleep(START_POLL_INTERVAL_MS)
@@ -359,17 +372,17 @@ async function waitUntilRunning(timeoutMs: number): Promise<DshStatus | null> {
 }
 
 /** 轮询等到进程消失，或超时 */
-async function waitUntilStopped(timeoutMs: number): Promise<boolean> {
+async function waitUntilStopped(target: string, timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs
   for (;;) {
-    const st = await status()
-    if (!st.running) return true
+    const st = await inspect(target)
+    if (!st.probeError && !st.running) return true
     if (Date.now() >= deadline) return false
     await sleep(START_POLL_INTERVAL_MS)
   }
 }
 
-export async function start(): Promise<DshActionResult> {
+export async function start(expectedExe?: string): Promise<DshActionResult> {
   /*
    * 先补一刀异步探测。
    *
@@ -379,7 +392,7 @@ export async function start(): Promise<DshActionResult> {
    * 所以放在这里：start() 本来就是 async，用户点「启动」也不在乎多花几百毫秒。
    * 只在「自己没拿到根」时才跑 —— 手上有就没必要再拉 PowerShell。
    */
-  if (!safeInstallRoot()) {
+  if (!expectedExe && !safeInstallRoot()) {
     try {
       await env.enrichInstallRoot()
     } catch {
@@ -387,7 +400,10 @@ export async function start(): Promise<DshActionResult> {
     }
   }
 
-  const before = await status()
+  const executable = locateExePath()
+  if (expectedExe && executable !== expectedExe) return resultOf(false, 'DSH 安装位置已变化，未启动', await status())
+  const before = executable ? await inspect(executable) : await status()
+  if (before.probeError) return resultOf(false, before.probeError, before)
   if (before.running) {
     return resultOf(true, `DSH 已经在运行（PID ${before.pids.join('、')}）`, before)
   }
@@ -409,6 +425,7 @@ export async function start(): Promise<DshActionResult> {
     return resultOf(false, `找不到 DSH 可执行文件：${shown}。${fix}`, before)
   }
 
+  if (locateExePath() !== target) return resultOf(false, 'DSH 安装位置已变化，未启动', await status())
   const cwd = before.installRoot ?? undefined
 
   try {
@@ -419,163 +436,96 @@ export async function start(): Promise<DshActionResult> {
       windowsHide: false,
       env: childEnvForDsh()
     })
+    await new Promise<void>((resolve, reject) => {
+      child.once('error', reject)
+      child.once('spawn', resolve)
+    })
     child.unref()
   } catch (err) {
-    const after = await status()
+    const after = await inspect(target)
     return resultOf(false, `启动 DSH 失败：${textOf(err)}`, after)
   }
 
-  const st = await waitUntilRunning(START_POLL_TIMEOUT_MS)
+  const st = await waitUntilRunning(target, START_POLL_TIMEOUT_MS)
   if (st) {
     return resultOf(true, 'DSH 已启动', st)
   }
-  const after = await status()
+  const after = await inspect(target)
   return resultOf(false, '进程已拉起，但 15 秒内没检测到它在运行', after)
 }
 
-/**
- * taskkill 一批 PID；单个失败不影响其它，永不抛。
- *
- * ⚠ 三条硬约束，每条都是事故换来的：
- *
- * 1. **绝不加 `/T`**。`/T` 会连目标的整棵子进程树一起砍，而插件台在开发期是从 DSH
- *    的 shell 里被拉起来的 —— **插件台自己就是 DSH 的后代**，于是「退出 DSH」会顺手
- *    把插件台一起砍了（现场：点完退出，插件台窗口消失，日志里退出轨迹中途断掉）。
- *    去掉 `/T` 也能杀干净：DSH 的主进程、renderer、gpu、utility 全都跑在同一个镜像名
- *    `DeepSeek Harness.exe` 下，重新枚举镜像名补刀即可。
- *
- * 2. **一律带 `/F`**。不带 `/F` 时 taskkill 只是给有窗口的进程投一个 WM_CLOSE，实测对
- *    Electron 完全无效 —— 五个 PID「已执行」之后 `tasklist` 里一个都没少（2026-11-02
- *    17:10 现场），而它发出的控制台控制事件却是 `0xC000013A`（STATUS_CONTROL_C_EXIT）
- *    的来源，会把共享同一个控制台的进程一起带走。`/F` 走 TerminateProcess，没有这种
- *    连带副作用。
- *
- * 3. **先杀子进程，最后杀主进程**。PID 由小到大基本就是启动顺序（主进程最小），所以
- *    这里倒序打。让 DSH 的子进程先没，主进程最后走，它的退出逻辑就没机会再去做别的事。
- */
-async function killPids(pids: number[]): Promise<void> {
-  const order = pids.slice().sort((a, b) => b - a) /* 子进程（PID 大）先，主进程最后 */
-  for (const pid of order) {
-    // 双保险：任何情况下都不对自己、也不对直接父进程下手
-    if (pid === process.pid || pid === process.ppid) {
-      diag('stop', `跳过自身/父进程 PID ${pid}`)
-      continue
+/** Only the selected installation may be terminated; basename matches are candidates. */
+export async function stop(expectedExe?: string): Promise<DshActionResult> {
+  const target = locateExePath()
+  if (!target || (expectedExe && target !== expectedExe)) {
+    return resultOf(false, 'DSH 安装位置无法确认，未退出', await status())
+  }
+
+  let signaled = 0
+  for (let round = 0; round < 3; round += 1) {
+    if (locateExePath() !== target) return resultOf(false, 'DSH 安装位置已变化，停止后续退出操作', await status())
+    const attempted = await inspect(target, true)
+    if (attempted.probeError) return resultOf(false, attempted.probeError, attempted)
+    signaled += attempted.pids.length
+    if (!attempted.running) {
+      return resultOf(true, signaled ? '已结束 DSH 进程；未保存的会话可能丢失' : '当前安装的 DSH 未运行', attempted)
     }
-    const args = ['/PID', String(pid), '/F']
-    try {
-      const res = await runCapture(TASKKILL, args, 10000)
-      diag('stop', `taskkill ${args.join(' ')} 已执行（exit=${String(res?.code ?? '?')}）`)
-    } catch (err) {
-      diag('stop', `taskkill ${args.join(' ')} 失败：${textOf(err)}`)
+    diag('stop', `已按安装路径核实并请求结束 ${attempted.pids.length} 个 DSH 进程`)
+    if (await waitUntilStopped(target, FORCE_WAIT_MS)) {
+      const after = await inspect(target)
+      if (after.probeError) return resultOf(false, after.probeError, after)
+      if (!after.running) return resultOf(true, 'DSH 已退出；未保存的会话可能丢失', after)
     }
   }
-}
-
-export async function stop(): Promise<DshActionResult> {
-  const before = await status()
-  if (!before.running) {
-    return resultOf(true, 'DSH 本来就没在运行', before)
-  }
-
-  const pids = before.pids.slice()
-  const listed = pids.join('、')
-  diag('stop', `开始退出 DSH；exe ${before.exePath ?? '?'}；PID ${listed}`)
-
-  /*
-   * 直接强杀，不再有「优雅」那一刀。
-   *
-   * 原来是 `taskkill /PID <pid>`（不带 /F）先试一次优雅关闭，实测有两个问题：
-   *   1. 对 Electron 根本无效 —— 五个 PID 全部「已执行」，`tasklist` 里一个都没少；
-   *   2. 它会发出控制台控制事件，把共享控制台的进程一起带走（`0xC000013A`）。
-   * 于是那一刀既没用又有副作用，删掉。DSH 没有提供「请优雅退出」的 IPC，能做的只有
-   * 让它尽快死透，然后告诉用户「未保存的会话可能丢失」。
-   */
-  for (let round = 1; round <= 3; round += 1) {
-    const left = (await status()).pids
-    if (left.length === 0) break
-    diag('stop', `第 ${round} 轮强杀：PID ${left.join('、')}`)
-    await killPids(left)
-    const gone = await waitUntilStopped(FORCE_WAIT_MS)
-    diag('stop', `第 ${round} 轮结束：${gone ? '已全部退出' : '仍有残留，继续'}`)
-    if (gone) break
-  }
-
-  const after = await status()
-  if (!after.running) {
-    diag('stop', '已强制结束，无残留')
-    return resultOf(true, `DSH 已退出（PID ${listed}）；未保存的会话可能丢失`, after)
-  }
-  diag('stop', `退出失败，残留 PID ${after.pids.join('、')}`)
-  return resultOf(
-    false,
-    `没能结束 DSH 进程（还活着：PID ${after.pids.join('、')}），可能需要管理员权限`,
-    after
-  )
+  const after = await inspect(target)
+  if (after.probeError) return resultOf(false, after.probeError, after)
+  return resultOf(!after.running, after.running ? '当前安装的 DSH 仍在运行' : 'DSH 已退出；未保存的会话可能丢失', after)
 }
 
 /* ------------------------------------------------------------------ *
  * watch
  * ------------------------------------------------------------------ */
 
-/** 模块级单例：热重载时重复调用 watch 只能有一个 interval */
-let watchTimer: NodeJS.Timeout | null = null
-let lastRunning: boolean | null = null
-let lastPidsKey = ''
+let stopWatch: (() => void) | null = null
+const statusListeners = new Set<(value: DshStatus) => void>()
 
-/**
- * 轮询状态。只有 `running` 或 `pids` 真的变了才回调 —— 否则界面每 4 秒重渲染一次。
- * 返回一个取消函数。重复调用会先把旧的清掉。
- */
-export function watch(cb: (s: DshStatus) => void, intervalMs = 4000): () => void {
-  if (watchTimer !== null) {
-    clearInterval(watchTimer)
-    watchTimer = null
-  }
+export function subscribeStatus(listener: (value: DshStatus) => void): () => void {
+  statusListeners.add(listener)
+  return () => { statusListeners.delete(listener) }
+}
 
-  const period = Number.isFinite(intervalMs) && intervalMs > 0 ? Math.floor(intervalMs) : 4000
-
+/** Detect external process changes only while the console is visible and focused. */
+export function watch(cb: (s: DshStatus) => void, isActive: () => boolean, intervalMs = 6000): () => void {
+  stopWatch?.()
+  const period = Number.isFinite(intervalMs) && intervalMs > 0 ? Math.floor(intervalMs) : 6000
+  let watching = true
+  let reading = false
+  let published: string | undefined
   const tick = async (): Promise<void> => {
-    let st: DshStatus
+    if (!watching || reading || !isActive()) return
+    reading = true
     try {
-      st = await status()
-    } catch {
-      /* status 自己不该抛；真抛了也保持 interval 存活，等下一轮 */
-      return
-    }
-    const key = `${st.pids.join(',')}|${st.exePath ?? ''}|${st.installRoot ?? ''}`
-    if (lastRunning === st.running && lastPidsKey === key) return
-    lastRunning = st.running
-    lastPidsKey = key
-    try {
+      const st = await status()
+      if (!watching || !isActive()) return
       cb(st)
-    } catch {
-      /* 回调自己炸了不该拖垮轮询 */
-    }
-  }
-
-  /* 先立刻推一次，界面不用等一个周期 */
-  lastRunning = null
-  lastPidsKey = ''
-  void tick()
-
-  watchTimer = setInterval(() => {
-    /* 用 promise 包一层：哪怕 status() 抛错，interval 也不受影响 */
-    void (async () => {
-      try {
-        await tick()
-      } catch {
-        /* 忽略 */
+      const key = JSON.stringify([st.running, st.pids, st.exePath, st.installRoot, st.probeError])
+      if (published === key) return
+      published = key
+      for (const listener of statusListeners) {
+        try { listener(st) } catch { /* one listener must not block others */ }
       }
-    })()
-  }, period)
-
-  /* interval 不该拖住进程退出 */
-  if (typeof watchTimer.unref === 'function') watchTimer.unref()
-
-  return (): void => {
-    if (watchTimer !== null) {
-      clearInterval(watchTimer)
-      watchTimer = null
-    }
+    } catch {
+      // Keep monitoring if the reader or subscriber fails.
+    } finally { reading = false }
   }
+  const timer = setInterval(() => { void tick() }, period)
+  timer.unref()
+  void tick()
+  const stop = () => {
+    watching = false
+    clearInterval(timer)
+    if (stopWatch === stop) stopWatch = null
+  }
+  stopWatch = stop
+  return stop
 }

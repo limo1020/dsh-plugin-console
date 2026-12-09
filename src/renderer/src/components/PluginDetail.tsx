@@ -5,7 +5,7 @@
  * sizeBytes 为 null 时给「计算大小」→ actions.computeSize（再拉 deep:true）
  */
 
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDownToLine, ArrowRight, ChevronDown, FolderOpen, Lock, RotateCcw, Trash2, X } from 'lucide-react'
 import type { PluginRecord, VersionOption } from '../../../shared/types'
 import { describeSource, describeUpdateKind, formatBytes, formatDateTime, formatRelativeTime, orDash } from '../lib/format'
@@ -46,6 +46,7 @@ export function PluginDetail() {
   const { state, actions } = useConsole()
   /** 版本面板是否展开：换版本 / 降级 / 钉回旧版都从这里走 */
   const [pickOpen, setPickOpen] = useState(false)
+  const versionTrigger = useRef<HTMLButtonElement>(null)
   const [galleryVisited, setGalleryVisited] = useState(false)
   const rec: PluginRecord | null =
     state.plugins.find((p) => p.id === state.selectedId) ?? null
@@ -69,22 +70,29 @@ export function PluginDetail() {
   const canPickVersion = rec.sourceKind === 'npm' || rec.sourceKind === 'git' || rec.sourceKind === 'tarball'
   const canHold = rec.updateHeld || (rec.installed && !rec.builtin && rec.sourceKind !== 'link' && rec.sourceKind !== 'workspace')
   const pickerInput = rec.sourceKind === 'npm' ? rec.name : (rec.spec || rec.name)
+  const closeVersionPicker = () => {
+    // Focus the stable trigger before the picker unmounts or a confirmation records its opener.
+    versionTrigger.current?.focus({ preventScroll: true })
+    setPickOpen(false)
+  }
 
   return (
     <aside className="detail" aria-label="插件详情">
       <div className="detail__head">
         <div className="detail__topline">
-          <span>插件详情</span>
+          <span className="detail__eyebrow">插件详情</span>
           <button type="button" className="icon-btn detail__close" onClick={() => actions.select(null)}
             aria-label="关闭详情" title="关闭详情 (Esc)"><X size={16} /></button>
         </div>
-        <PluginIcon profile={rec.profile} name={rec.name} size={48} radius={5} localOnly={state.localInventoryIcons} />
-        <div className="detail__title detail-enter">
-          <h2 className="detail__name" title={rec.name}>{rec.name}</h2>
-          <div className="detail__meta">
-            <span>{rec.builtin ? '官方内置' : source.label}</span>
-            <span className={`row-status row-status--${status.tone}`}>{status.label}</span>
-            {rec.updateHeld ? <span className="row-status">批量已锁定</span> : null}
+        <div className="detail__identity detail-enter">
+          <PluginIcon profile={rec.profile} name={rec.name} size={48} radius={5} localOnly={state.localInventoryIcons} />
+          <div className="detail__title">
+            <h2 className="detail__name" title={rec.name}>{rec.name}</h2>
+            <div className="detail__meta">
+              <span>{rec.builtin ? '官方内置' : source.label}</span>
+              <span className={`row-status row-status--${status.tone}`}>{status.label}</span>
+              {rec.updateHeld ? <span className="row-status">批量已锁定</span> : null}
+            </div>
           </div>
         </div>
       </div>
@@ -98,7 +106,7 @@ export function PluginDetail() {
           </div>
         ) : null}
         <div className="detail__section detail__version-section detail-enter">
-          <h3 className="sr-only">版本</h3>
+          <h3 className="detail__section-label">版本轨迹</h3>
           <div className="detail__version">
             <div className="detail__version-part">
               <span className="detail__version-label">当前版本</span>
@@ -272,7 +280,7 @@ export function PluginDetail() {
             current={rec.version}
             compact
             onPick={(option: VersionOption) => {
-              setPickOpen(false)
+              closeVersionPicker()
               void actions.installSpec(option.spec, rec.profile, {
                 normalized: option.spec,
                 name: rec.name,
@@ -280,7 +288,7 @@ export function PluginDetail() {
                 isDshPlugin: rec.isBundlePackage
               })
             }}
-            onCancel={() => setPickOpen(false)}
+            onCancel={closeVersionPicker}
           />
         </div>
       ) : null}
@@ -335,6 +343,7 @@ export function PluginDetail() {
         ) : null}
         {canPickVersion ? (
           <button
+            ref={versionTrigger}
             type="button"
             className={`btn btn--sm ${rec.installed && !updatable && !rec.disabled ? 'detail__action--stack' : 'btn--ghost'}`}
             onClick={() => setPickOpen((v) => !v)}

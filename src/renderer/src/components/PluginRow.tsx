@@ -1,9 +1,11 @@
-import { Lock } from 'lucide-react'
+import { memo, useId, useRef } from 'react'
+import { ChevronRight, Lock } from 'lucide-react'
 import type { PluginRecord } from '../../../shared/types'
 import { pluginDesc } from '../lib/desc'
 import { describeSource, orDash } from '../lib/format'
-import { hasUpdateError, useConsole } from '../lib/store'
+import { hasUpdateError } from '../lib/store'
 import { PluginIcon } from './PluginIcon'
+import '../styles/plugin-row.css'
 
 export function pluginStatus(rec: PluginRecord): { label: string; tone: string } {
   if (rec.brokenLink) return { label: '链接失效', tone: 'warn' }
@@ -16,45 +18,58 @@ export function pluginStatus(rec: PluginRecord): { label: string; tone: string }
   return { label: '未纳入', tone: 'muted' }
 }
 
-export function PluginRow({ rec, selected, picked, onTogglePick }: {
+export const PluginRow = memo(function PluginRow({ rec, selected, picked, localOnly, onSelect, onTogglePick }: {
   rec: PluginRecord
   selected: boolean
   picked: boolean
+  localOnly: boolean
+  onSelect: (id: string) => void
   onTogglePick: (name: string) => void
 }) {
-  const { actions, state } = useConsole()
+  const nameButton = useRef<HTMLButtonElement>(null)
   const pickable = rec.removable
-  const description = pluginDesc(rec)
+  const description = pluginDesc(rec)?.trim() || rec.description?.trim() || '暂无简介'
+  const descriptionId = useId()
   const source = describeSource(rec.sourceKind)
   const status = pluginStatus(rec)
-  const select = () => actions.select(rec.id)
+  const select = () => onSelect(rec.id)
 
   return (
     <div role="row" className={`prow${selected ? ' is-selected' : ''}${picked ? ' is-picked' : ''}`}
-      data-plugin-name={rec.name} onClick={select}>
+      data-plugin-name={rec.name} onClick={() => {
+      nameButton.current?.focus({ preventScroll: true })
+      select()
+    }}>
       <span className="prow__pick" role="cell" onClick={(event) => event.stopPropagation()}>
         <input type="checkbox" checked={picked} disabled={!pickable} onChange={() => onTogglePick(rec.name)}
           aria-label={`选择 ${rec.name}`} title={pickable ? undefined : '此插件不可批量操作'} />
       </span>
       <div className="prow__main" role="cell">
-        <PluginIcon profile={rec.profile} name={rec.name} size={30} radius={4} localOnly={state.localInventoryIcons} />
+        <PluginIcon profile={rec.profile} name={rec.name} size={34} radius={8} localOnly={localOnly} defer={!selected} />
         <div className="prow__identity">
-          <button type="button" className="prow__name truncate" onClick={(event) => { event.stopPropagation(); select() }}
-            title={rec.name} aria-expanded={selected}>{rec.name}</button>
-          <div className="prow__meta">
-            <span className="prow__source">{source.label}</span>
-          {rec.updateHeld ? <span role="img" aria-label="已锁定批量更新" title="已锁定批量更新"><Lock size={12} /></span> : null}
-            {description ? <span className="prow__desc truncate" title={description}>{description}</span> : null}
+          <div className="prow__titleline">
+            <button ref={nameButton} type="button" className="prow__name truncate"
+              onClick={(event) => { event.stopPropagation(); select() }} aria-label={rec.name}
+              aria-describedby={descriptionId} title={rec.name}
+              aria-expanded={selected} aria-controls={selected ? 'plugin-inspector' : undefined}>{rec.name}</button>
+            {rec.updateHeld ? <span className="prow__hold" role="img" aria-label="已锁定批量更新" title="已锁定批量更新"><Lock size={13} /></span> : null}
           </div>
+          <span id={descriptionId} className="prow__desc truncate" title={description}>{description}</span>
         </div>
       </div>
+      <div role="cell" className="prow__source-cell truncate" title={source.label}>{source.label}</div>
       <div role="cell" className="prow__versions mono">
         <span className="truncate" title={rec.version ?? rec.specVersion ?? ''}>{orDash(rec.version ?? rec.specVersion)}</span>
-        {rec.updateAvailable ? <span className="prow__latest truncate" title={rec.latestVersion ?? undefined}>→ {rec.latestVersion}</span> : null}
+      </div>
+      <div role="cell" className="prow__versions mono">
+        <span className={`truncate${rec.updateAvailable ? ' prow__latest' : ''}`} title={rec.latestVersion ?? undefined}>
+          {rec.updateAvailable ? orDash(rec.latestVersion) : '—'}
+        </span>
       </div>
       <div role="cell" className="prow__status">
         <span className={`row-status row-status--${status.tone}`} title={rec.brokenLink ?? rec.updateError ?? status.label}>{status.label}</span>
+        <ChevronRight size={14} aria-hidden="true" className="prow__open-hint" />
       </div>
     </div>
   )
-}
+})

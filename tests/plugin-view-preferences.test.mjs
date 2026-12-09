@@ -48,3 +48,33 @@ test('market favorites deduplicate npm aliases and persist locally without dropp
   prefs.setItem('dsh-console:market-favorites:v1', '[12,{},null,"","valid","valid"]')
   assert.deepEqual(readFavorites(prefs), new Set(['valid']))
 })
+
+test('oversized persisted values are rejected before parsing without impairing another profile', () => {
+  const prefs = storage()
+  const huge = JSON.stringify({ search: 'x'.repeat(16 * 1024 * 1024) })
+  prefs.setItem('dsh-console:plugin-view:v1:oversized', huge)
+  prefs.setItem('dsh-console:market-favorites:v1', huge)
+  savePluginView(prefs, 'other', { filter: 'all', search: '正常', showBuiltinLayer: true })
+  const parse = JSON.parse
+  let oversizedParses = 0
+  JSON.parse = function (raw, ...args) {
+    if (raw === huge) oversizedParses++
+    return parse.call(this, raw, ...args)
+  }
+  try {
+    assert.deepEqual(readPluginView(prefs, 'oversized'), DEFAULT_PLUGIN_VIEW)
+    assert.equal(readFavorites(prefs).size, 0)
+    assert.equal(readPluginView(prefs, 'other').search, '正常')
+    assert.equal(oversizedParses, 0)
+  } finally {
+    JSON.parse = parse
+  }
+})
+
+test('favorite size guard still accepts a fully escaped maximum-size valid list', () => {
+  const prefs = storage()
+  const keys = new Set(Array.from({ length: 2000 }, (_, i) => i.toString(3).padStart(7, '0')
+    .replace(/\d/g, (digit) => String.fromCharCode(Number(digit))) + '\x01'.repeat(1017)))
+  assert.equal(saveFavorites(prefs, keys), true)
+  assert.deepEqual(readFavorites(prefs), keys)
+})

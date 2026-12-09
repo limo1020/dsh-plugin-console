@@ -1,8 +1,14 @@
 import type { MarketEntry, MarketList } from '../../../shared/types'
 import { api } from '../api'
 import seed from '../assets/market-seed.json'
+import featured from '../assets/market-featured.json'
 
-export const bundledPreview = seed as MarketList
+const seedList = seed as MarketList
+export const bundledPreview = {
+  ...seedList,
+  plugins: seedList.plugins.some((entry) => entry.name === featured.name && entry.owner === featured.owner)
+    ? seedList.plugins : [...seedList.plugins, featured as MarketEntry]
+}
 
 let catalog: MarketList | null = null
 let reading: Promise<MarketList> | undefined
@@ -33,28 +39,4 @@ export function refreshMarket(): Promise<MarketList> {
     if (value.ok && !value.error) catalog = value
     return value
   }).finally(() => { refreshing = undefined })
-}
-
-export type MarketSort = 'stars' | 'downloads' | 'added'
-
-const sorted = new WeakMap<MarketEntry[], Partial<Record<MarketSort, MarketEntry[]>>>()
-const searchKeys = new WeakMap<MarketEntry, string>()
-
-export function sortMarket(plugins: MarketEntry[], key: MarketSort): MarketEntry[] {
-  if (key === 'added' && plugins !== bundledPreview.plugins) return plugins
-  let orders = sorted.get(plugins)
-  if (!orders) sorted.set(plugins, orders = {})
-  return orders[key] ??= key === 'added'
-    ? plugins.toSorted((a, b) => b.added.localeCompare(a.added))
-    : plugins.toSorted((a, b) => (b[key] ?? -1) - (a[key] ?? -1))
-}
-
-export function marketMatches(entry: MarketEntry, query: string): boolean {
-  if (!query) return true
-  let keys = searchKeys.get(entry)
-  if (keys === undefined) {
-    keys = [entry.name, entry.npm ?? '', entry.owner, ...Object.values(entry.description)].join('\0').toLowerCase()
-    searchKeys.set(entry, keys)
-  }
-  return keys.includes(query)
 }

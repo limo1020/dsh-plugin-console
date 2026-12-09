@@ -307,15 +307,16 @@ export async function checkUpdates(
   profile: string,
   names: string[] | undefined,
   onProgress?: (p: UpdateCheckProgress) => void,
-  runId?: string
+  runId?: string,
+  inventorySnapshot?: readonly PluginRecord[]
 ): Promise<Record<string, PluginRecord>> {
   const out: Record<string, PluginRecord> = {}
   const started = Date.now()
 
   let all: PluginRecord[] = []
   try {
-    const listed = await listPlugins(profile)
-    if (Array.isArray(listed)) all = listed
+    const listed = inventorySnapshot ?? await listPlugins(profile)
+    if (Array.isArray(listed)) all = listed.slice()
   } catch (e) {
     console.warn('[updates] listPlugins 失败：', errText(e))
     activity('updates', 'error', `无法读取 ${profile} 的插件清单`, { detail: errText(e), runId })

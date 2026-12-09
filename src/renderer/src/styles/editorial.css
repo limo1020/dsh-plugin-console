@@ -1,0 +1,20 @@
+/* Neutral desktop framing. Functional warnings still use the shared semantic colors. */
+.titlebar__brand { gap: 11px; }
+.statusbar { font-variant-numeric: tabular-nums; }
+:root[data-theme="light"] {
+  --bg-0: #fafafa;
+  --workbench-chrome: #eef0f1;
+  --workbench-surface: #ffffff;
+  --workbench-well: #eff1f2;
+  --selection: #e3e7e9;
+}
+:root:not([data-theme="light"]) {
+  --bg-0: #1e2124;
+  --workbench-chrome: #24282b;
+  --workbench-surface: #25292d;
+  --workbench-well: #1d2124;
+  --selection: #32393e;
+}
+@media (forced-colors: active) {
+  .native-nav__item[aria-current="page"], .prow.is-selected { outline: 1px solid Highlight; outline-offset: -1px; }
+}

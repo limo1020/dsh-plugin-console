@@ -152,6 +152,7 @@ function normalize(raw: unknown): AppSettings {
     installRoot: asNullableString(o.installRoot, d.installRoot),
     defaultProfile: asNullableString(o.defaultProfile, d.defaultProfile),
     registry: asString(o.registry, d.registry).trim() || d.registry,
+    // 首次使用或旧文件缺少字段时直连；存在的代理必须保留，也不通过端口猜测旧默认值。
     proxy: asNullableString(o.proxy, d.proxy),
     // 老配置里没有这个字段 → 走默认 true（代理探活失败自动回退直连）
     autoFallback: asBool(o.autoFallback, d.autoFallback),

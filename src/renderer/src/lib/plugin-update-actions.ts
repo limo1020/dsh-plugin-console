@@ -17,22 +17,19 @@ export function isUpdateTarget(rec: PluginRecord): boolean {
   return canBatchUpdate(rec) && !rec.updateHeld
 }
 
-/** Keep the chosen version stable between confirmation and execution. */
-function updateVersions(list: PluginRecord[]): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const p of list) {
-    if (typeof p.latestVersion === 'string' && p.latestVersion !== '') out[p.name] = p.latestVersion
+/** Freeze checked versions and Git coordinates together with their prior state. */
+function updateRequest(kind: 'update' | 'update-all', profile: string, list: PluginRecord[]): OpRequest {
+  const targets: string[] = []
+  const versions: Record<string, string> = {}
+  const specs: Record<string, string> = {}
+  const updateFrom: NonNullable<OpRequest['updateFrom']> = Object.create(null)
+  for (const { name, version, spec, latestVersion, remoteSpec } of list) {
+    targets.push(name)
+    if (typeof latestVersion === 'string' && latestVersion !== '') versions[name] = latestVersion
+    if (typeof remoteSpec === 'string' && remoteSpec !== '') specs[name] = remoteSpec
+    updateFrom[name] = { version, spec }
   }
-  return out
-}
-
-/** Preserve the checked Git coordinate rather than reinstalling a stale source. */
-function updateSpecs(list: PluginRecord[]): Record<string, string> | undefined {
-  const out: Record<string, string> = {}
-  for (const p of list) {
-    if (typeof p.remoteSpec === 'string' && p.remoteSpec !== '') out[p.name] = p.remoteSpec
-  }
-  return Object.keys(out).length > 0 ? out : undefined
+  return { kind, profile, targets, versions, specs: Object.keys(specs).length ? specs : undefined, updateFrom: { ...updateFrom } }
 }
 
 interface UpdateActionsRuntime {
@@ -66,10 +63,7 @@ export function createPluginUpdateActions({
           return
         }
         void (async () => {
-          const result = await runOp({
-            kind, profile, targets: list.map((p) => p.name), versions: updateVersions(list), specs: updateSpecs(list),
-            updateFrom: Object.fromEntries(list.map(({ name, version, spec }) => [name, { version, spec }]))
-          }, labelWithCount)
+          const result = await runOp(updateRequest(kind, profile, list), labelWithCount)
           if (!result || isEnvFailure(result)) return
           const rows = updateResultRows(list, result)
           const wanted = retryableUpdateNames(rows)
@@ -107,7 +101,7 @@ export function createPluginUpdateActions({
     const selected = new Set(picks)
     const candidates = plugins.filter((p) =>
       p.profile === profile && canBatchUpdate(p) && (!selectedOnly || selected.has(p.name)))
-    const list = candidates.filter(isUpdateTarget)
+    const list = candidates.filter((p) => !p.updateHeld)
     const heldCount = candidates.length - list.length
     if (!list.length) {
       toast('info', heldCount ? '可更新插件均已锁定批量更新' : selectedOnly ? '勾选项中没有可更新的插件' : '没有可更新的插件')

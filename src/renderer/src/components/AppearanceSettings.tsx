@@ -65,7 +65,7 @@ export function AppearanceSettings({ draft, replaceDraft }: {
       <label className="appearance__switch">
         <input type="checkbox" checked={draft.sidebarExpanded}
           onChange={(event) => void save({ sidebarExpanded: event.target.checked })} />
-        展开导航栏
+        显示导航文字
       </label>
       <label className="appearance__switch">
         <input type="checkbox" checked={draft.enhanceContrast}

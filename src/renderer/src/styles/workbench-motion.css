@@ -1,0 +1,11 @@
+/* Animate one composited surface, not rows or keyboard focus. Avoid a transform on
+   the view: it would trap fixed detail/image overlays inside the scroll viewport. */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="off"], [data-motion="reduced"]) .app__view:not(.app__view--logs) {
+    animation: workbench-page-enter 125ms cubic-bezier(.18,.72,.28,1);
+  }
+}
+@keyframes workbench-page-enter {
+  from { opacity: .84; }
+  to { opacity: 1; }
+}

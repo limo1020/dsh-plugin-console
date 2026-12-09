@@ -1,33 +1,44 @@
 import { Activity } from 'lucide-react'
 import { useConsole } from '../lib/store'
+import '../styles/operation-bar.css'
 
-const PHASES = ['preparing', 'installing', 'verifying'] as const
-const LABELS = ['正在准备', '正在处理依赖', '正在核对版本']
+const PHASE_LABELS = {
+  preparing: '正在准备',
+  installing: '正在处理依赖',
+  verifying: '正在核对版本'
+}
+
+const DEPENDENCY_COUNTS = [
+  ['resolved', '解析'],
+  ['reused', '复用'],
+  ['downloaded', '下载'],
+  ['added', '写入']
+] as const
 
 export function OperationBar() {
   const { state, actions } = useConsole()
   const op = state.op
-  if (!op) return null
-  const updating = op.kind === 'update' || op.kind === 'update-all'
-  const stage = PHASES.indexOf(op.progress?.phase ?? 'preparing')
-  const counts = op.progress?.counts
-  const dependencies = [
-    counts?.resolved === undefined ? '' : `解析 ${counts.resolved}`,
-    counts?.reused === undefined ? '' : `复用 ${counts.reused}`,
-    counts?.downloaded === undefined ? '' : `下载 ${counts.downloaded}`,
-    counts?.added === undefined ? '' : `写入 ${counts.added}`
-  ].filter(Boolean).join(' · ')
-  return (
-    <div className="operation-bar" aria-label="操作进度">
-      <span className="spinner spinner--sm" aria-hidden="true" />
-      <div className="operation-bar__status" role="status">
+  const phase = PHASE_LABELS[op?.progress?.phase ?? 'preparing']
+  const counts = DEPENDENCY_COUNTS.flatMap(([key, label]) => {
+    const value = op?.progress?.counts?.[key]
+    return value !== undefined && Number.isSafeInteger(value) && value >= 0 ? [{ key, label, value }] : []
+  })
+
+  return <>
+    <p className="sr-only" role="status" aria-atomic="true">{op ? `${op.label}：${phase}` : ''}</p>
+    {op ? <div className="operation-bar operation-bar--native" role="group" aria-label="操作进度">
+      {/* pnpm's dependency counters have no matching total. Never present them or the phase as a percentage. */}
+      <span className="operation-bar__indicator" role="progressbar" aria-label="操作正在进行" />
+      <div className="operation-bar__status">
         <strong className="truncate" title={op.label}>{op.label}</strong>
-        <span className="truncate" title={dependencies}>{LABELS[stage]}{dependencies ? ` · ${dependencies}` : ''}</span>
+        <span>{phase}</span>
+        {counts.length ? <div className="operation-bar__counts" role="group" aria-label="当前依赖处理计数">
+          {counts.map(({ key, label, value }) => <span key={key}>{label} <bdi>{value}</bdi></span>)}
+        </div> : null}
       </div>
-      {updating ? <progress max={PHASES.length} value={stage + 1} aria-label={`${LABELS[stage]}，阶段 ${stage + 1} / ${PHASES.length}`} /> : null}
       {state.view !== 'logs' ? <button type="button" className="btn btn--sm btn--ghost" onClick={() => actions.setView('logs')}>
-        <Activity size={14} /> 查看日志
+        <Activity size={14} aria-hidden="true" /> 查看日志
       </button> : null}
-    </div>
-  )
+    </div> : null}
+  </>
 }

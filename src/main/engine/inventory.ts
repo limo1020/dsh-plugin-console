@@ -313,10 +313,23 @@ function buildRecord(args: {
  * 数据源 = dependencies ∪ dsh.profile.bundles；排序：第三方优先 → inBundles 降序 → name 字典序。
  * 默认尽量给出可用记录；对比视图用 strict 区分空配置与读取失败。
  */
-export async function listPlugins(profile: string, opts?: { sizeFor?: string; strict?: boolean }): Promise<PluginRecord[]> {
+type InventoryOptions = { sizeFor?: string; strict?: boolean }
+
+export function listPlugins(profile: string, opts?: InventoryOptions): Promise<PluginRecord[]> {
+  return listPluginsWithDirectory(profile, () => getProfileDir(profile), opts)
+}
+
+/** For a write already bound to a canonical profile directory, including post-write verification. */
+export function listPluginsAtDirectory(profile: string, profileDir: string, opts?: InventoryOptions): Promise<PluginRecord[]> {
+  return listPluginsWithDirectory(profile, () => profileDir, opts)
+}
+
+async function listPluginsWithDirectory(
+  profile: string, resolveDirectory: () => string, opts?: InventoryOptions
+): Promise<PluginRecord[]> {
   const out: PluginRecord[] = []
   try {
-    const profileDir = getProfileDir(profile)
+    const profileDir = resolveDirectory()
     const json = readJsonFile(join(profileDir, 'package.json'))
     if (!json) {
       if (opts?.strict) throw Error('缺少或无法读取 package.json')

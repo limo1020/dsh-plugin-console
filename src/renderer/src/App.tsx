@@ -1,14 +1,16 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { CircleAlert, Layers3, X } from 'lucide-react'
+import { CircleAlert, X } from 'lucide-react'
 import { ConsoleProvider, useConsole } from './lib/store'
 import { api, toMessage } from './api'
-import { ConfirmDialog } from './components/ConfirmDialog'
+import './styles/workbench-motion.css'
+import './styles/logdrawer.css'
 import { EnvDiagnostics, missingEnvParts, wrongPickMessage } from './components/EnvDiagnostics'
 import { OperationBar } from './components/OperationBar'
-import { PluginDetail } from './components/PluginDetail'
+import { ViewErrorBoundary } from './components/ViewErrorBoundary'
 import { PluginList } from './components/PluginList'
 import { RuntimeProvision } from './components/RuntimeProvision'
 import { SettingsDialog } from './components/SettingsDialog'
+import type { ProfilePickerHandle } from './components/ProfilePicker'
 import { SidebarShell } from './components/SidebarShell'
 import { StatusBar } from './components/StatusBar'
 import { TitleBar } from './components/TitleBar'
@@ -16,12 +18,9 @@ import { Toasts } from './components/Toasts'
 import { fontStack } from './lib/fonts'
 import { markStartup } from './lib/startup-timings'
 import { workbenchShortcut } from './lib/workbench-shortcuts'
+import { FontPanel, InstallPanel, LogDrawer, MarketPage, PluginDetail, ProfileCompare, warmWorkbenchOnIdle } from './lib/workbench-routes'
 
-const FontPanel = lazy(() => import('./components/FontPanel'))
-const ProfileCompare = lazy(() => import('./components/ProfileCompare'))
-const InstallPanel = lazy(() => import('./components/InstallPanel').then(({ InstallPanel }) => ({ default: InstallPanel })))
-const LogDrawer = lazy(() => import('./components/LogDrawer').then(({ LogDrawer }) => ({ default: LogDrawer })))
-
+const ConfirmDialog = lazy(() => import('./components/ConfirmDialog').then(({ ConfirmDialog }) => ({ default: ConfirmDialog })))
 export function App() {
   return <ConsoleProvider><Shell /></ConsoleProvider>
 }
@@ -29,8 +28,17 @@ export function App() {
 function Shell() {
   const { state, actions, settings } = useConsole()
   const searchRef = useRef<HTMLInputElement>(null)
-  const profileRef = useRef<HTMLSelectElement>(null)
+  const profileRef = useRef<ProfilePickerHandle>(null)
   const keepSearchFocus = useRef(false)
+  const detailRef = useRef<HTMLDivElement>(null)
+  const lastDetail = useRef<HTMLDivElement | null>(null)
+  const lastDetailId = useRef<string | null>(null)
+  const detailOrigin = useRef<HTMLElement | null>(null)
+  const routesCanWarm = state.ready && !state.pluginsLoading
+  useEffect(() => routesCanWarm ? warmWorkbenchOnIdle() : undefined, [routesCanWarm])
+  const tabs = state.view === 'plugins'
+  const selectedPlugin = tabs && state.selectedId ? state.plugins.find((plugin) => plugin.id === state.selectedId) : undefined
+  const selected = Boolean(selectedPlugin)
   const initialTheme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'
   const mode = state.settings ? settings.appearanceMode : initialTheme
 
@@ -42,9 +50,8 @@ function Shell() {
     media.addEventListener('change', apply)
     root.dataset.contrast = settings.enhanceContrast ? 'high' : 'normal'
     root.dataset.motion = settings.motionLevel
-    root.style.setProperty('--sidebar-width', `${Math.round(settings.sidebarWidth)}px`)
     return () => media.removeEventListener('change', apply)
-  }, [mode, settings.enhanceContrast, settings.motionLevel, settings.sidebarWidth])
+  }, [mode, settings.enhanceContrast, settings.motionLevel])
 
   useLayoutEffect(() => {
     const style = document.documentElement.style
@@ -59,6 +66,26 @@ function Shell() {
     if (!field) return
     field.focus()
   }, [state.view])
+
+  useLayoutEffect(() => {
+    const drawer = detailRef.current
+    if (drawer && lastDetailId.current !== state.selectedId) {
+      const focus = document.activeElement
+      const opener = focus instanceof HTMLElement && focus !== document.body && !drawer.contains(focus) ? focus : null
+      if (opener) detailOrigin.current = opener
+      drawer.focus({ preventScroll: true })
+    } else if (!drawer && lastDetail.current) {
+      const focus = document.activeElement
+      if (tabs && (focus === document.body || lastDetail.current.contains(focus))) {
+        const origin = detailOrigin.current
+        const destination = origin?.isConnected && origin !== document.body ? origin : searchRef.current
+        destination?.focus({ preventScroll: true })
+      }
+      detailOrigin.current = null
+    }
+    lastDetail.current = drawer
+    lastDetailId.current = drawer ? state.selectedId : null
+  }, [selected, state.selectedId, tabs])
 
   useLayoutEffect(() => { markStartup('shell') }, [])
   useLayoutEffect(() => {
@@ -85,10 +112,7 @@ function Shell() {
         searchRef.current?.focus()
         searchRef.current?.select()
       } else if (shortcut === 'profile') {
-        const select = profileRef.current
-        if (!select || select.disabled) return
-        select.focus()
-        try { select.showPicker?.() } catch { /* Native keyboard selection still works. */ }
+        profileRef.current?.focus()
       } else if (shortcut === 'logs') {
         actions.setView('logs')
       } else if (state.activeProfile && !state.op && !state.pluginsLoading) {
@@ -104,12 +128,30 @@ function Shell() {
   const warnings = state.warningsDismissed ? [] : state.runtime?.warnings.filter((warning) =>
     !warning.includes('自带的运行时') && !warning.startsWith('未找到 DSH 桌面端')
   ) ?? []
-  const selected = state.view === 'plugins' && state.plugins.some((plugin) => plugin.id === state.selectedId)
-  const tabs = state.view === 'plugins'
-
+  const inspector = selected ? (
+    <div className="inspector inspector--selected workbench-sheet" role="region"
+      aria-label="插件详情面板" id="plugin-inspector" ref={detailRef} tabIndex={-1}>
+      <ViewErrorBoundary key={state.selectedId} fallback={
+        <div className="workbench-sheet__loading" role="alert">
+          <p>没能打开插件详情。</p>
+          <button type="button" className="btn btn--sm" onClick={() => actions.select(null)}>关闭详情</button>
+        </div>
+      }>
+        <Suspense fallback={<div className="workbench-sheet__loading">
+          <div className="workbench-sheet__pending-head">
+            <h2 className="detail__name">{selectedPlugin?.name}</h2>
+            <button type="button" className="icon-btn" aria-label="关闭详情" onClick={() => actions.select(null)}><X size={16} /></button>
+          </div>
+          <p role="status" className="muted">正在读取详情…</p>
+        </div>}>
+          <PluginDetail />
+        </Suspense>
+      </ViewErrorBoundary>
+    </div>
+  ) : null
   return (
     <div className="app">
-      <TitleBar searchRef={searchRef} profileRef={profileRef}
+      <TitleBar profileRef={profileRef} searchRef={searchRef}
         onSearchFromOtherView={() => {
           keepSearchFocus.current = true
           actions.setFilter('all')
@@ -128,35 +170,52 @@ function Shell() {
               <button type="button" className="icon-btn" aria-label="关闭环境提示" onClick={actions.dismissWarnings}><X size={15} /></button>
             </div>
           ) : null}
-          <div className={`app__view app__view--${state.view}`}>
-            <Suspense fallback={<span className="muted" role="status">正在打开页面…</span>}>
-            {state.view === 'compare' ? <ProfileCompare /> : tabs ? <PluginList searchRef={searchRef} profileRef={profileRef} /> : state.view === 'logs' ? <LogDrawer /> : state.view === 'install' ? (
-              <>
-                <PageHeading title="安装插件" />
-                <InstallPanel />
-              </>
-            ) : <FontPanel profile={state.activeProfile} />}
-            </Suspense>
+          <div key={state.view} className={`app__view app__view--${state.view}`}>
+            <ViewErrorBoundary fallback={<section className="workbench-view-error" role="alert">
+              <p>没能打开这个页面，侧栏仍可使用。</p>
+              <button type="button" className="btn" onClick={() => {
+                if (tabs) window.location.reload()
+                else actions.openPluginLibrary(false)
+              }}>{tabs ? '重新加载界面' : '返回插件库'}</button>
+            </section>}>
+              <Suspense fallback={state.view === 'logs' ? <LogRoutePending /> : (
+                <section aria-busy="true">
+                  <PageHeading title={state.view === 'market' ? '插件市场' : state.view === 'install' ? '安装插件' : state.view === 'fonts' ? '字体' : '配置对比'} />
+                </section>
+              )}>
+              {state.view === 'compare' ? <ProfileCompare /> : tabs ? <PluginList searchRef={searchRef} /> : state.view === 'logs' ? <LogDrawer /> : state.view === 'market' ? <MarketPage /> : state.view === 'install' ? (
+                <>
+                  <PageHeading title="安装插件" />
+                  <InstallPanel />
+                </>
+              ) : <FontPanel profile={state.activeProfile} />}
+              </Suspense>
+            </ViewErrorBoundary>
           </div>
         </main>
-        {tabs ? <div className={`inspector${selected ? ' inspector--selected' : ''}`}>
-          {selected ? <PluginDetail key={state.selectedId} /> : (
-            <aside className="inspector__empty" aria-labelledby="inspector-title">
-              <h2 id="inspector-title">插件详情</h2>
-              <div className="inspector__placeholder">
-                <Layers3 size={26} strokeWidth={1.35} aria-hidden="true" />
-                <span>尚未选择插件</span>
-              </div>
-            </aside>
-          )}
-        </div> : null}
+        {inspector}
       </div>
       <StatusBar />
       <SettingsDialog />
-      <ConfirmDialog />
+      {state.confirm ? <Suspense fallback={null}><ConfirmDialog /></Suspense> : null}
       <Toasts />
     </div>
   )
+}
+
+/** Keep the log layout legible while its separate renderer chunk is loading. */
+function LogRoutePending() {
+  return <section className="activity-page" aria-label="运行日志">
+    <header className="page-heading"><div><h1>运行日志</h1><p>正在打开日志视图…</p></div></header>
+    <div className="activity-tools activity-filters" aria-hidden="true">
+      <span className="activity-search" />
+    </div>
+    <div className="activity-table" role="region" aria-label="实时日志列表" aria-busy="true">
+      <div className="activity-head activity-grid"><span>时间</span><span>来源</span><span>级别</span><span>事件</span></div>
+      <p className="activity-empty" role="status">正在打开日志视图…</p>
+    </div>
+    <div className="activity-foot" aria-hidden="true" />
+  </section>
 }
 
 function PageHeading({ title }: { title: string }) {

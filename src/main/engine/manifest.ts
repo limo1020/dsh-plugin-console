@@ -472,7 +472,7 @@ function emptyPreview(profile: string, error: string): ManifestPreview {
  * 导入前预览：这份清单里哪些已经装了、哪些缺、以及要给 pnpm 什么 spec。
  * 只读，绝不改 profile。
  */
-export async function preview(profile: string, text: string): Promise<ManifestPreview> {
+export async function preview(profile: string, text: string, profileDir?: string): Promise<ManifestPreview> {
   const parsed = parse(text)
   if (!parsed.ok || !parsed.file) {
     return emptyPreview(profile, parsed.error ?? '清单解析失败')
@@ -485,7 +485,10 @@ export async function preview(profile: string, text: string): Promise<ManifestPr
   // 只读。即使同名包有差异，也不自动覆盖用户已安装的版本或加载设置。
   const installed = new Map<string, PluginRecord>()
   try {
-    for (const rec of await inventory.listPlugins(target, { strict: true })) {
+    const rows = profileDir === undefined
+      ? await inventory.listPlugins(target, { strict: true })
+      : await inventory.listPluginsAtDirectory(target, profileDir, { strict: true })
+    for (const rec of rows) {
       if (rec.installed && rec.name) installed.set(rec.name, rec)
     }
   } catch (error) {

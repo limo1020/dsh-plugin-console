@@ -1,10 +1,13 @@
 import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { Bookmark, RefreshCw, Search, X } from 'lucide-react'
+import { ArrowRight, Bookmark, Check, RefreshCw, Search, X } from 'lucide-react'
 import type { MarketEntry, VersionOption } from '../../../shared/types'
 import { toMessage } from '../api'
-import { bundledPreview, cachedMarket, marketMatches, marketNeedsRefresh, preloadMarket, refreshMarket, sortMarket, type MarketSort } from '../lib/marketCatalog'
+import { bundledPreview, cachedMarket, marketNeedsRefresh, preloadMarket, refreshMarket } from '../lib/marketCatalog'
+import { featuredMarketEntry, marketMatches, rankMarket, type MarketSort } from '../lib/market-browse'
+import { createMarketProbePool } from '../lib/market-icon-probes'
+import { whenIconVisible } from '../lib/deferred-plugin-icon'
 import { useConsole } from '../lib/store'
-import { marketSpecOf } from '../lib/marketSpec'
+import { installedMarketView, marketSpecOf } from '../lib/marketSpec'
 import { favoriteKey, localPreferencesStorage, readFavorites, saveFavorites } from '../lib/plugin-view-preferences'
 import { EmptyState } from './EmptyState'
 import { PluginIcon, monogramOf } from './PluginIcon'
@@ -13,11 +16,11 @@ import VersionPicker from './VersionPicker'
 import '../styles/market.css'
 
 /** 首屏先按这么多张摆（挂载后马上按视口高度重算） */
-const PAGE = 48
-/** 卡片列宽下限，跟 market.css 里 `minmax(200px, 1fr)` 保持一致 */
-const MIN_COL_W = 200
-/** 量不到实际行高时的兜底（卡片 158 + 行间距 12） */
-const FALLBACK_ROW_H = 170
+const PAGE = 12
+/** 以固定列宽下限计算三列窗口；CSS 使用测得的列数。 */
+const MIN_COL_W = 250
+/** 量不到实际行高时的兜底（卡片 162 + 行间距 12） */
+const FALLBACK_ROW_H = 174
 
 const SORTS: { key: MarketSort; label: string; hint: string }[] = [
   { key: 'stars', label: '星标', hint: '按 GitHub 星标从多到少' },
@@ -93,20 +96,20 @@ function MktIcon({
   entry,
   profile,
   size,
-  installed
+  installedName
 }: {
   entry: MarketEntry
-  profile: string
+  profile: string | null
   size: number
-  installed: boolean
+  installedName: string | undefined
 }) {
   const pkg = entry.npm ?? entry.name
   const { src, kind, onFailed } = useEntryIcon(entry)
 
   // 本机真装过这个包时，本地包里的图标才是正主。头像只是「插件自己仓库里没图」时的
   // 兜底，不该让它盖掉本机包自带的图标（声明地址和猜出来的地址仍然优先）。
-  if (installed && kind === 'avatar') {
-    return <PluginIcon profile={profile} name={pkg} size={size} radius={Math.round(size / 4)} className="mkt__icon" />
+  if (profile && installedName && kind === 'avatar') {
+    return <PluginIcon profile={profile} name={installedName} size={size} radius={Math.round(size / 4)} className="mkt__icon" />
   }
 
   if (src) {
@@ -127,8 +130,8 @@ function MktIcon({
     )
   }
 
-  if (installed) {
-    return <PluginIcon profile={profile} name={pkg} size={size} radius={Math.round(size / 4)} className="mkt__icon" />
+  if (profile && installedName) {
+    return <PluginIcon profile={profile} name={installedName} size={size} radius={Math.round(size / 4)} className="mkt__icon" />
   }
 
   return <Monogram pkg={pkg} size={size} />
@@ -141,11 +144,15 @@ function MktIcon({
  */
 function repoOf(url: string | null | undefined): string | null {
   if (!url) return null
-  const m = /github\.com\/([^/?#]+)\/([^/?#]+)/.exec(url)
-  if (!m) return null
-  const repo = m[2].replace(/\.git$/, '')
-  if (!m[1] || !repo || repo === 'tree') return null
-  return `${m[1]}/${repo}`
+  try {
+    const value = new URL(url)
+    if (!/^https?:$/.test(value.protocol) || value.hostname !== 'github.com' || value.username || value.password) return null
+    const [, owner, name] = value.pathname.split('/')
+    const repo = name?.replace(/\.git$/, '')
+    return /^[\w-]+$/.test(owner ?? '') && /^[\w.-]+$/.test(repo ?? '') ? `${owner}/${repo}` : null
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -204,147 +211,60 @@ const ICON_CANDIDATES_SUB = [
 /** 子目录里都没命中时，只在仓库根再试这么几个，别把队列占太久 */
 const ICON_SUB_ROOT_FALLBACK = 4
 
-/* ------------------------------------------------------------------ *
- * 图标探测队列
- *
- * 找图只能靠 <img> 的 load/error 一个个试（renderer 的 connect-src 只有 'self'，fetch 会 Failed
- * to fetch），一屏几十张卡同时开一堆候选会把网络连接和渲染都拖住（实测滚一格要十几秒）。
- * 偏偏这两件事的代价差得很远，所以给它们**两条独立的队列**：
- *
- *   头像队列：一次请求（github.com/<owner>.png → 302 到 CDN 上的 2 KB 小图），快、几乎必中，
- *            是「每张卡都得有图」的底。给它自己的一份额度，绝不被猜路径挤掉 ——
- *            之前共用一条队列时，一屏 48 张卡会把 24 个位置全占满，结果连头像都排不进去，
- *            屏幕上照样整片首字母。
- *   猜图队列：一个仓库最多试 10 个候选（单个 2.5 秒超时），慢、命中率天生就低，
- *            所以并发压到 4、排队上限 24，排不上就算了（头像已经在那儿了）。
- * 两条队列各自按 key 缓存结果，同一个仓库/账号只探一次。
- * ------------------------------------------------------------------ */
-
-const ICON_PROBE_CONCURRENCY = 4
-const ICON_PROBE_QUEUE_MAX = 24
-const AVATAR_PROBE_CONCURRENCY = 6
-const AVATAR_QUEUE_MAX = 240
+// Avatars have a separate quota so slower repository guesses cannot starve them.
+const iconPool = createMarketProbePool(4, 24)
+const avatarPool = createMarketProbePool(6, 96)
 const ICON_CANDIDATE_TIMEOUT_MS = 2500
 
-/** 一个带并发上限与排队上限的小队列；队列太长返回 null（这次不探） */
-function createProbeQueue(concurrency: number, max: number) {
-  const jobs: (() => Promise<unknown>)[] = []
-  let active = 0
-  const pump = (): void => {
-    while (active < concurrency && jobs.length > 0) {
-      const task = jobs.shift()
-      if (!task) break
-      active += 1
-      void task().finally(() => {
-        active -= 1
-        pump()
-      })
-    }
-  }
-  return <R,>(job: () => Promise<R>): Promise<R> | null => {
-    if (jobs.length >= max) return null
-    return new Promise<R>((resolve) => {
-      jobs.push(async () => resolve(await job()))
-      pump()
-    })
-  }
-}
-
-const iconProbeSlot = createProbeQueue(ICON_PROBE_CONCURRENCY, ICON_PROBE_QUEUE_MAX)
-const avatarProbeSlot = createProbeQueue(AVATAR_PROBE_CONCURRENCY, AVATAR_QUEUE_MAX)
-
-/** 仓库地址 → 探到的图标 URL（null = 试完所有候选都没有），以及正在探的同一个仓库 */
-const iconCache = new Map<string, string | null>()
-const iconPending = new Map<string, Promise<string | null>>()
-
-/** 一个候选地址能不能当图加载（超时也算失败） */
-function tryIconUrl(url: string): Promise<boolean> {
+function tryIconUrl(url: string, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false)
   return new Promise((resolve) => {
     const img = new Image()
+    img.referrerPolicy = 'no-referrer'
     let done = false
-    const finish = (ok: boolean): void => {
+    const stop = () => finish(false)
+    const finish = (ok: boolean) => {
       if (done) return
       done = true
+      signal.removeEventListener('abort', stop)
       img.onload = null
       img.onerror = null
       window.clearTimeout(timer)
+      if (!ok) img.removeAttribute('src')
       resolve(ok)
     }
-    const timer = window.setTimeout(() => finish(false), ICON_CANDIDATE_TIMEOUT_MS)
+    const timer = window.setTimeout(stop, ICON_CANDIDATE_TIMEOUT_MS)
+    signal.addEventListener('abort', stop, { once: true })
     img.onload = () => finish(true)
-    img.onerror = () => finish(false)
+    img.onerror = stop
     img.src = url
   })
 }
 
-/** 探一个仓库（可带子目录）的图标：命中的话回地址，全试完都没有回 null；队列满了回 null（按没图处理） */
-function probeIcon(repo: string, sub: string | null): Promise<string | null> | null {
+function probeIcon(repo: string, sub: string | null, signal: AbortSignal, urgent: boolean) {
   const key = sub ? `${repo}#${sub}` : repo
-  const cached = iconCache.get(key)
-  if (cached !== undefined) return Promise.resolve(cached)
-  const pending = iconPending.get(key)
-  if (pending) return pending
-
-  const paths = sub
-    ? [
-        ...ICON_CANDIDATES_SUB.map((candidate) => `${sub}/${candidate}`),
-        ...ICON_CANDIDATES.slice(0, ICON_SUB_ROOT_FALLBACK)
-      ]
-    : ICON_CANDIDATES
-
-  const task = iconProbeSlot<string | null>(async () => {
+  return iconPool(key, async (probeSignal) => {
+    const paths = sub ? [
+      ...ICON_CANDIDATES_SUB.map((candidate) => `${sub}/${candidate}`),
+      ...ICON_CANDIDATES.slice(0, ICON_SUB_ROOT_FALLBACK)
+    ] : ICON_CANDIDATES
     for (const candidate of paths) {
+      if (probeSignal.aborted) break
       const url = `https://raw.githubusercontent.com/${repo}/HEAD/${candidate}`
-      if (await tryIconUrl(url)) {
-        iconCache.set(key, url)
-        return url
-      }
+      if (await tryIconUrl(url, probeSignal)) return url
     }
-    iconCache.set(key, null)
     return null
-  })
-  if (!task) return null
-
-  iconPending.set(key, task)
-  void task.finally(() => {
-    if (iconPending.get(key) === task) iconPending.delete(key)
-  })
-  return task
+  }, signal, urgent)
 }
 
-/**
- * 探发布者头像：`github.com/<login>.png?size=96` 会 302 到 CDN 上的小图（约 2 KB），
- * 比任何截图都轻。只在「声明地址 + 仓库里猜」都没中时才轮到它，
- * 但它是最后一道有真图的防线 —— 有了它卡片不会整屏都是首字母。
- * 负结果（确实没这个账号 / 拿不到）也缓存，同一个账号只探一次。
- */
-const avatarCache = new Map<string, string | null>()
-const avatarPending = new Map<string, Promise<string | null>>()
-
-function probeAvatar(login: string): Promise<string | null> | null {
-  const cached = avatarCache.get(login)
-  if (cached !== undefined) return Promise.resolve(cached)
-  const pending = avatarPending.get(login)
-  if (pending) return pending
-
-  const candidates = [`https://github.com/${login}.png?size=96`, `https://avatars.githubusercontent.com/${login}`]
-  const task = avatarProbeSlot<string | null>(async () => {
-    for (const url of candidates) {
-      if (await tryIconUrl(url)) {
-        avatarCache.set(login, url)
-        return url
-      }
+function probeAvatar(login: string, signal: AbortSignal, urgent: boolean) {
+  return avatarPool(login, async (probeSignal) => {
+    for (const url of [`https://github.com/${login}.png?size=96`, `https://avatars.githubusercontent.com/${login}`]) {
+      if (probeSignal.aborted) break
+      if (await tryIconUrl(url, probeSignal)) return url
     }
-    avatarCache.set(login, null)
     return null
-  })
-  if (!task) return null
-
-  avatarPending.set(login, task)
-  void task.finally(() => {
-    if (avatarPending.get(login) === task) avatarPending.delete(login)
-  })
-  return task
+  }, signal, urgent)
 }
 
 function Monogram({ pkg, size }: { pkg: string; size: number }) {
@@ -361,7 +281,7 @@ function Monogram({ pkg, size }: { pkg: string; size: number }) {
 
 /** 声明地址挂了、或者热更新换了条目，都从「没图」重新开始 */
 type IconKind = 'declared' | 'probed' | 'avatar'
-function useEntryIcon(entry: MarketEntry, enabled = true): { src: string | null; kind: IconKind | null; onFailed: () => void } {
+function useEntryIcon(entry: MarketEntry, enabled = true, urgent = true): { src: string | null; kind: IconKind | null; onFailed: () => void } {
   const declared = httpUrl(entry.icon)
   const repo = repoOf(entry.url)
   const sub = subdirOf(entry)
@@ -387,21 +307,19 @@ function useEntryIcon(entry: MarketEntry, enabled = true): { src: string | null;
    */
   useEffect(() => {
     if (!enabled || showDeclared) return
-    let alive = true
+    const request = new AbortController()
     if (login) {
-      void (probeAvatar(login) ?? Promise.resolve(null)).then((face) => {
-        if (alive && face) setAvatar(face)
+      void probeAvatar(login, request.signal, urgent).then((face) => {
+        if (!request.signal.aborted && face) setAvatar(face)
       })
     }
     if (repo) {
-      void (probeIcon(repo, sub) ?? Promise.resolve(null)).then((hit) => {
-        if (alive && hit) setProbed(hit)
+      void probeIcon(repo, sub, request.signal, urgent).then((hit) => {
+        if (!request.signal.aborted && hit) setProbed(hit)
       })
     }
-    return () => {
-      alive = false
-    }
-  }, [enabled, showDeclared, repo, sub, login])
+    return () => request.abort()
+  }, [enabled, showDeclared, repo, sub, login, urgent])
 
   if (!enabled) return { src: null, kind: null, onFailed: () => {} }
   if (showDeclared) {
@@ -416,17 +334,12 @@ function useEntryIcon(entry: MarketEntry, enabled = true): { src: string | null;
 function CardIcon({ entry, size }: { entry: MarketEntry; size: number }) {
   const pkg = entry.npm ?? entry.name
   const ref = useRef<HTMLSpanElement>(null)
-  const [shown, setShown] = useState(false)
-  const { src, onFailed } = useEntryIcon(entry, shown)
+  const [priority, setPriority] = useState<0 | 1 | 2>(0)
+  const { src, onFailed } = useEntryIcon(entry, priority > 0, priority === 2)
   useEffect(() => {
-    if (!ref.current) return
-    const observer = new IntersectionObserver(([hit]) => {
-      if (!hit?.isIntersecting) return
-      observer.disconnect()
-      setShown(true)
-    })
-    observer.observe(ref.current)
-    return () => observer.disconnect()
+    const node = ref.current
+    if (!node) return
+    return whenIconVisible(node, (focused) => setPriority(focused ? 2 : 1))
   }, [])
 
   return (
@@ -441,14 +354,17 @@ function CardIcon({ entry, size }: { entry: MarketEntry; size: number }) {
 
 export interface MarketTabProps {
   /** 装到哪个 profile（安装 / 已装判定都用它） */
-  profile: string
+  profile: string | null
+  embedded?: boolean
 }
 
-export function MarketTab({ profile }: MarketTabProps) {
+export function MarketTab({ profile, embedded = false }: MarketTabProps) {
+  const Heading = embedded ? 'h2' : 'h1'
+  const SectionHeading = embedded ? 'h3' : 'h2'
   const { state, actions } = useConsole()
 
   const [list, setList] = useState(() => cachedMarket() ?? bundledPreview)
-  const [loading, setLoading] = useState(() => !cachedMarket())
+  const [loading, setLoading] = useState(false)
   const [err, setErr] = useState<string | null>(null)
 
   const [query, setQuery] = useState('')
@@ -456,6 +372,7 @@ export function MarketTab({ profile }: MarketTabProps) {
   const [category, setCategory] = useState('all')
   const [favorites, setFavorites] = useState(() => readFavorites(localPreferencesStorage()))
   const [favoritesOnly, setFavoritesOnly] = useState(false)
+  const [scope, setScope] = useState<'all' | 'installed'>('all')
   const favoritesToggle = useRef<HTMLButtonElement>(null)
   const [sort, setSort] = useState<MarketSort>('stars')
 
@@ -465,10 +382,11 @@ export function MarketTab({ profile }: MarketTabProps) {
    *   - range：当前要挂进 DOM 的那一段（视口 ±1 屏），滚动时只改这个区间
    *   - offset：这一段第一行距离列表顶部的像素数，用 translateY 摆到正确位置
    */
-  const [metrics, setMetrics] = useState({ cols: 4, rowH: FALLBACK_ROW_H, gap: 12 })
+  const [metrics, setMetrics] = useState({ cols: 3, rowH: FALLBACK_ROW_H, gap: 12 })
   const [range, setRange] = useState({ start: 0, end: PAGE, offset: 0 })
   const gridWrapRef = useRef<HTMLDivElement | null>(null)
   const scrollerRef = useRef<HTMLElement | null>(null)
+  const lastCriteria = useRef<string | undefined>(undefined)
 
   /** 正在装的那一条（按钮转圈用） */
   const [installing, setInstalling] = useState<string | null>(null)
@@ -488,7 +406,7 @@ export function MarketTab({ profile }: MarketTabProps) {
     setErr(null)
     try {
       const res = await refreshMarket()
-      if (res.ok) setList(res)
+      if (res.ok && !res.error) setList(res)
       setErr(res.error)
     } catch (e) {
       setErr(toMessage(e))
@@ -502,47 +420,33 @@ export function MarketTab({ profile }: MarketTabProps) {
     void preloadMarket().then((local) => {
       if (!active) return
       if (local.ok) setList(local)
-      setLoading(false)
       if (!local.ok || marketNeedsRefresh(local)) void load()
     }).catch(() => { if (active) void load() })
     return () => { active = false }
   }, [load])
 
-  /** 当前 profile 真实装了的包名 → 版本（store 里的列表比目录自带的 installed 更贴近「现在」） */
-  const installedMap = useMemo(() => {
-    const m = new Map<string, string | null>()
-    for (const p of state.plugins) {
-      if (p.profile === profile && p.installed) m.set(p.name.toLowerCase(), p.version ?? null)
-    }
-    return m
-  }, [state.plugins, profile])
-
   const pkgOf = useCallback((entry: MarketEntry) => entry.npm ?? entry.name, [])
-
-  const isInstalled = useCallback(
-    (entry: MarketEntry) => installedMap.has(pkgOf(entry).toLowerCase()),
-    [installedMap, pkgOf]
-  )
-
-  /** 本机已装的版本；没装过给 undefined（不要给 null —— null 是「确认没有」的意思） */
-  const installedVersionOf = useCallback(
-    (entry: MarketEntry): string | undefined => {
-      return installedMap.get(pkgOf(entry).toLowerCase()) ?? undefined
-    },
-    [installedMap, pkgOf]
-  )
+  const installedOnly = scope === 'installed'
+  const inventoryIssue = profile && state.activeProfile === profile ? state.pluginsError : null
+  const inventoryPending = Boolean(profile && !inventoryIssue && (!state.ready || state.activeProfile !== profile || state.pluginsLoading ||
+    (state.plugins.length > 0 && state.plugins[0]?.profile !== profile)))
+  const inventoryUnavailable = inventoryPending || Boolean(inventoryIssue)
 
   const all = list.plugins
   const partial = list === bundledPreview
-
   const favoritesFilter = favoritesOnly ? favorites : null
+  const ranked = useMemo(() => rankMarket(all, sort, !partial), [all, sort, partial])
+  const installed = useMemo(() => installedMarketView(state.plugins, profile, all), [state.plugins, profile, all])
+  const installedOf = installed.lookup
+  const installedCount = installed.count
+  const candidates = useMemo(() => installedOnly ? installed.ordered(ranked) : ranked, [installed, installedOnly, ranked])
   const filtered = useMemo(() => {
     const q = search.toLowerCase()
-    const matches = category === 'all' && !q && !favoritesFilter ? all : all.filter((entry) =>
-      (!favoritesFilter || favoritesFilter.has(favoriteKey(entry))) &&
+    if (category === 'all' && !q && !favoritesFilter) return candidates
+    return candidates.filter((entry) => (!favoritesFilter || favoritesFilter.has(favoriteKey(entry))) &&
       (category === 'all' || entry.categories.includes(category)) && marketMatches(entry, q))
-    return sortMarket(matches, sort)
-  }, [all, search, category, sort, favoritesFilter])
+  }, [candidates, search, category, favoritesFilter])
+  const featured = useMemo(() => featuredMarketEntry(all), [all])
 
   /** 过滤 + 排序后剩下多少条（下面虚拟滚动就按这个数撑高度） */
   const count = filtered.length
@@ -563,7 +467,7 @@ export function MarketTab({ profile }: MarketTabProps) {
       const colGap = Number.parseFloat(cs.columnGap) || 12
       const rowGap = Number.parseFloat(cs.rowGap) || colGap
       const width = wrap.clientWidth
-      const cols = Math.max(1, Math.floor((width + colGap) / (MIN_COL_W + colGap)))
+      const cols = Math.max(1, Math.min(3, Math.floor((width + colGap) / (MIN_COL_W + colGap))))
       const card = grid.firstElementChild as HTMLElement | null
       const cardH =
         card?.offsetHeight || Number.parseFloat(cs.getPropertyValue('--mkt-card-h')) || FALLBACK_ROW_H - rowGap
@@ -642,16 +546,19 @@ export function MarketTab({ profile }: MarketTabProps) {
     }
   }, [hasGrid, computeRange])
 
-  // 换关键词 / 换分类 / 换排序 / 目录换了：把列表滚回顶部，避免「翻到第 500 张卡又改条件」的错位
+  // Reset only when the user changes the filters, not during resize or background refresh.
   useEffect(() => {
+    const criteria = JSON.stringify([search, category, sort, favoritesOnly, scope, installedOnly ? profile : null])
+    if (lastCriteria.current === criteria) return
+    lastCriteria.current = criteria
     const wrap = gridWrapRef.current
     const scroller = scrollerRef.current
     if (wrap && scroller && scroller !== document.scrollingElement) {
       const delta = wrap.getBoundingClientRect().top - scroller.getBoundingClientRect().top
       if (delta < -4) scroller.scrollTop = Math.max(0, scroller.scrollTop + delta - 8)
     }
-    setRange({ start: 0, end: PAGE, offset: 0 })
-  }, [search, category, sort, favoritesOnly])
+    computeRange()
+  }, [search, category, sort, favoritesOnly, scope, installedOnly, profile, computeRange])
 
   /** 真正挂进 DOM 的只有这一段 */
   const visible = filtered.slice(range.start, range.end)
@@ -710,7 +617,7 @@ export function MarketTab({ profile }: MarketTabProps) {
   }
 
   const onInstall = async (entry: MarketEntry) => {
-    if (busy || installing) return
+    if (!profile || busy || installing || inventoryUnavailable) return
     // 目录给的 `install` 是整条命令行（`dsh plugin --profile web add x`），
     // 交给 marketSpecOf 洗成真 spec；洗不出来就别往下走，免得又报「输入里有空格」
     const spec = marketSpecOf(entry)
@@ -718,7 +625,7 @@ export function MarketTab({ profile }: MarketTabProps) {
       actions.toast('error', `目录这条没给能用的安装地址（${entry.name}），点「打开仓库」自己看一眼`)
       return
     }
-    const installedNow = isInstalled(entry)
+    const installedNow = installedOf(entry)
     setInstalling(entry.name)
     try {
       await actions.installSpec(spec, profile, {
@@ -728,7 +635,7 @@ export function MarketTab({ profile }: MarketTabProps) {
         // 直接写进去会变成「说要装 11.3.0，装出来是 11.4.1」。spec 本身钉死了版本/引用时就不用这句。
         version: /@\d+\.\d+\.\d+|#.+$/.test(spec) ? null : '最新版',
         isDshPlugin: null,
-        alreadyInstalled: installedNow ? (entry.version ?? '已装') : null
+        alreadyInstalled: installedNow ? (installedNow.version ?? '已装') : null
       })
     } finally {
       setInstalling(null)
@@ -737,6 +644,7 @@ export function MarketTab({ profile }: MarketTabProps) {
 
   /** 详情里选中一个版本 → 直接交给 store 的安装链路（确认框它自己弹） */
   const onPickVersion = async (entry: MarketEntry, option: VersionOption) => {
+    if (!profile || inventoryUnavailable) return
     const pkg = pkgOf(entry)
     const res = await actions.installSpec(option.spec, profile, {
       normalized: option.spec,
@@ -767,15 +675,21 @@ export function MarketTab({ profile }: MarketTabProps) {
   }
 
   const { categories, total } = list
-  const catLabel = (id: string) => labelOf(id, categories.find((c) => c.id === id)?.labels ?? {})
+  const categoryLabels = useMemo(() => new Map(categories.map(({ id, labels }) => [id, labelOf(id, labels)])), [categories])
+  const catLabel = (id: string) => categoryLabels.get(id) ?? id
 
   /* 详情里用得到的两份派生值：包名、本机已装版本（没装过是 undefined，不给 null） */
   const openPkg = open ? pkgOf(open) : ''
-  const openCurrent = open ? installedVersionOf(open) : undefined
+  const openInstalled = open ? installedOf(open) : undefined
+  const openCurrent = openInstalled?.version ?? undefined
 
   return (
-    <div className="install__pane mkt" data-catalog-state={partial ? 'preview' : 'complete'}>
-      <div className="mkt__bar">
+    <div className={`install__pane mkt${embedded ? ' mkt--embedded' : ''}`} data-catalog-state={partial ? 'preview' : 'complete'}>
+      <header className="mkt__heading">
+        <div>
+          <Heading>插件市场</Heading>
+          <p>发现可加入当前配置的插件</p>
+        </div>
         <div className="mkt__search">
           <Search className="mkt__search-icon" aria-hidden="true" size={16} />
           <input
@@ -783,7 +697,7 @@ export function MarketTab({ profile }: MarketTabProps) {
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜名字 / 描述 / 作者 / npm 包名"
+            placeholder="搜索插件"
             spellCheck={false}
             aria-label="在插件目录里搜索"
           />
@@ -793,6 +707,52 @@ export function MarketTab({ profile }: MarketTabProps) {
             </button>
           ) : null}
         </div>
+      </header>
+
+      {featured && !query.trim() && category === 'all' && !favoritesOnly && !installedOnly ? (
+        <section className="mkt__feature" aria-labelledby={`${titleId}-feature`}>
+          <div className="mkt__feature-copy">
+            <p className="mkt__feature-kicker">目录精选 / <span className="mono">{featured.name}</span></p>
+            <SectionHeading id={`${titleId}-feature`}>命令面板</SectionHeading>
+            <p>把常用命令放在一个入口。</p>
+            <button type="button" className="btn mkt__feature-link" aria-haspopup="dialog"
+              onClick={(event) => openDetail(featured, event.currentTarget)}>
+              查看插件 <ArrowRight size={14} aria-hidden="true" />
+            </button>
+          </div>
+          <svg className="mkt__feature-art" viewBox="0 0 330 190" aria-hidden="true" focusable="false">
+            <g transform="translate(37 12) rotate(-6 130 79)">
+              <rect className="mkt__feature-depth" x="10" y="14" width="257" height="153" rx="16" />
+              <rect className="mkt__feature-frame" x="0.5" y="0.5" width="256" height="153" rx="16" />
+              <rect className="mkt__feature-inset" x="13" y="14" width="231" height="31" rx="7" />
+              <g className="mkt__feature-graphic-line" fill="none">
+                <circle cx="28" cy="29" r="4.5" />
+                <path d="m31 32 4 4M46 29h81" />
+              </g>
+              <rect className="mkt__feature-selection" x="13" y="55" width="231" height="31" rx="6" />
+              <rect className="mkt__feature-key" x="191" y="61" width="44" height="19" rx="4" />
+              <path className="mkt__feature-graphic-line" d="M204 71h16m-5-4 5 4-5 4" fill="none" />
+              <g className="mkt__feature-graphic-line" fill="none">
+                <path d="M46 71h78M19 97h220M19 124h220M46 111h106M46 137h73" />
+                <rect x="22" y="66" width="9" height="9" rx="1.5" />
+                <rect x="22" y="106" width="9" height="9" rx="1.5" />
+                <rect x="22" y="132" width="9" height="9" rx="1.5" />
+              </g>
+            </g>
+          </svg>
+        </section>
+      ) : null}
+
+      <div className="mkt__collection-title">
+        <SectionHeading>{installedOnly ? '当前配置已安装' : query.trim() || category !== 'all' || favoritesOnly ? '筛选结果' : '所有插件'}</SectionHeading>
+        <div className="mkt__sorts mkt__scope" role="group" aria-label="安装状态筛选">
+          <button type="button" className={`btn btn--sm ${installedOnly ? 'btn--ghost' : 'btn--primary'}`} aria-pressed={!installedOnly} onClick={() => setScope('all')}>全部插件</button>
+          <button type="button" className={`btn btn--sm ${installedOnly ? 'btn--primary' : 'btn--ghost'}`} aria-pressed={installedOnly} onClick={() => setScope('installed')}>
+            已安装{profile && !inventoryUnavailable ? <span className="mkt__scope-count mono">{installedCount}</span> : null}
+          </button>
+        </div>
+      </div>
+      <div className="mkt__bar">
 
         <label className="mkt__select">
           <span className="mkt__select-label">分类</span>
@@ -839,14 +799,26 @@ export function MarketTab({ profile }: MarketTabProps) {
       </div>
 
       <p className="mkt__status">
-        <span>{partial && (search || category !== 'all' || favoritesOnly) ? '正在读取完整目录…' :
-          `共 ${total} 条${partial || filtered.length === total ? '' : `，筛出 ${filtered.length} 条`}`}</span>
+        <span>{partial ? `本地预览 ${filtered.length} 条 · 完整目录 ${total} 条` :
+          `共 ${total} 条${filtered.length === total ? '' : `，筛出 ${filtered.length} 条`}`}</span>
         <span className="mkt__dot" aria-hidden="true">·</span>
         <span>目录日期 {list.updated || '未知'}</span>
         <span className="mkt__dot" aria-hidden="true">·</span>
         <span>{list.source === 'bundled' ? '内置目录' :
           `${list.source === 'origin' ? '官网' : 'npm'} · ${agoText(list.fetchedAt)}同步`}</span>
       </p>
+
+      {!profile ? <p className="mkt__status mkt__profile-state">当前没有可用的配置。可以浏览市场；安装前请先选择配置。</p> : (
+        <p className="mkt__status mkt__profile-state">
+          <span>当前配置 <strong className="mono">{profile}</strong></span>
+          {inventoryIssue ? (
+            <><span role="status">安装状态暂不可验证</span><button type="button" className="btn btn--sm btn--ghost"
+              disabled={state.pluginsLoading} onClick={() => void actions.loadPlugins(profile)}>重试</button></>
+          ) : inventoryPending ? <span role="status">正在核对安装状态…</span> : installedOnly ? (
+            <span>仅显示{partial ? '预览' : '市场目录'}中匹配的已安装插件</span>
+          ) : null}
+        </p>
+      )}
 
       {err ? (
         <div className="banner banner--warn" role="status">
@@ -855,12 +827,15 @@ export function MarketTab({ profile }: MarketTabProps) {
         </div>
       ) : null}
 
-      {!partial && filtered.length === 0 ? (
+      {filtered.length === 0 && (!partial || err || installedOnly) && !(installedOnly && inventoryUnavailable) ? (
         <EmptyState
           compact
           icon="⌕"
-          title={search ? `没有匹配「${search}」的插件` : favoritesOnly ? '没有匹配的收藏插件' : '这个分类下没有插件'}
-          action={{ label: '清空筛选', onClick: () => { setQuery(''); setCategory('all'); setFavoritesOnly(false) } }}
+          title={installedOnly && !profile ? '选择配置后查看已安装插件'
+            : search ? `没有匹配「${search}」的插件`
+              : favoritesOnly ? '没有匹配的收藏插件'
+                : installedOnly ? '没有匹配目录的已安装插件' : '这个分类下没有插件'}
+          action={{ label: '清空筛选', onClick: () => { setQuery(''); setCategory('all'); setFavoritesOnly(false); setScope('all') } }}
         />
       ) : null}
 
@@ -871,13 +846,13 @@ export function MarketTab({ profile }: MarketTabProps) {
             DOM 里只挂视口上下各一屏的那几十张卡，用 translateY 摆到正确位置。
           */}
           <div className="mkt__vwrap" ref={gridWrapRef} style={{ height: gridHeight }}>
-            <ul className="mkt__grid mkt__grid--win" style={{ transform: `translateY(${range.offset}px)` }}>
+            <ul className="mkt__grid mkt__grid--win" style={{ transform: `translateY(${range.offset}px)`, gridTemplateColumns: `repeat(${metrics.cols}, minmax(0, 1fr))` }}>
               {visible.map((entry) => {
-                const installedNow = isInstalled(entry)
+                const installedNow = installedOf(entry)
                 const favorite = favorites.has(favoriteKey(entry))
                 const cats = entry.categories.map((c) => catLabel(c))
                 return (
-                  <li className="mkt__card" key={`${entry.name}@${entry.owner}`}>
+                  <li className="mkt__card" key={`${entry.name}@${entry.owner}`} data-plugin-name={entry.name} data-installed={Boolean(installedNow)}>
                     <button
                       type="button"
                       className="mkt__card-face"
@@ -886,9 +861,12 @@ export function MarketTab({ profile }: MarketTabProps) {
                       onClick={(e) => openDetail(entry, e.currentTarget)}
                     >
                       <span className="mkt__card-top">
-                        <CardIcon entry={entry} size={34} />
+                        <CardIcon entry={entry} size={36} />
                       </span>
-                      <span className="mkt__card-name mono truncate">{entry.name}</span>
+                      <span className="mkt__card-name truncate">{entry.name}</span>
+                      <span className="mkt__card-version">
+                        <span>{entry.npm ? 'npm' : 'Git'}</span>{entry.version ? <span className="mono"> · {entry.version}</span> : null}
+                      </span>
                       <span className="mkt__card-desc">{descOf(entry) || '目录里没给这条写描述，点开看仓库。'}</span>
                       <span className="mkt__card-meta">
                         <span title="GitHub 星标">★ {fmtNum(entry.stars)}</span>
@@ -909,18 +887,18 @@ export function MarketTab({ profile }: MarketTabProps) {
                       </button>
                       {installedNow ? (
                         <span
-                          className="badge badge--ok"
-                          title={`这个 profile 里已经装了${installedVersionOf(entry) ? ` ${installedVersionOf(entry)}` : ''}`}
+                          className="badge badge--ok mkt__installed"
+                          title={`${profile} · ${installedNow.name}${installedNow.version ? ` ${installedNow.version}` : ''}`}
                         >
-                          已安装
+                          <Check size={12} aria-hidden="true" /> 已安装
                         </span>
                       ) : (
                         <button
                           type="button"
-                          className="btn btn--sm btn--primary"
-                          disabled={busy || installing !== null}
+                          className="btn btn--sm mkt__card-install"
+                          disabled={!profile || busy || installing !== null || inventoryUnavailable}
                           onClick={() => void onInstall(entry)}
-                          title={`pnpm 安装 ${marketSpecOf(entry)} 到 ${profile}（会先弹确认框）`}
+                          title={profile ? `安装到 ${profile}（会先确认）` : '先选择配置'}
                         >
                           {installing === entry.name ? <span className="spinner spinner--sm" aria-hidden="true" /> : null}
                           安装
@@ -964,7 +942,7 @@ export function MarketTab({ profile }: MarketTabProps) {
             onKeyDown={trapTab}
           >
             <div className="mkt__sheet-head">
-              <MktIcon entry={open} profile={profile} size={48} installed={isInstalled(open)} />
+              <MktIcon entry={open} profile={profile} size={48} installedName={openInstalled?.name} />
               <div className="mkt__sheet-titlewrap">
                 <h2 className="mkt__sheet-title mono" id={titleId}>
                   {open.name}
@@ -976,9 +954,9 @@ export function MarketTab({ profile }: MarketTabProps) {
                 </p>
                 <div className="mkt__badges">
                   <span className={`badge ${open.npm ? 'badge--accent' : 'badge--muted'}`}>{open.npm ? 'NPM' : 'GITHUB'}</span>
-                  {isInstalled(open) ? (
-                    <span className="badge badge--ok">
-                      已安装{installedVersionOf(open) ? ` ${installedVersionOf(open)}` : ''}
+                  {openInstalled ? (
+                    <span className="badge badge--ok mkt__installed">
+                      <Check size={12} aria-hidden="true" /> 已安装{openCurrent ? <span className="mkt__installed-version mono">{openCurrent}</span> : null}
                     </span>
                   ) : null}
                   {open.deprecated ? <span className="badge badge--warn">已弃用</span> : null}
@@ -995,24 +973,25 @@ export function MarketTab({ profile }: MarketTabProps) {
                 <Bookmark size={14} fill={favorites.has(favoriteKey(open)) ? 'currentColor' : 'none'} aria-hidden="true" />
                 {favorites.has(favoriteKey(open)) ? '已收藏' : '收藏'}
               </button>
-              {isInstalled(open) ? (
+              {openInstalled ? (
                 <span className="mkt__sheet-note">已经装在 {profile} 里了，要动版本就用右边的「换版本」。</span>
               ) : (
                 <button
                   type="button"
                   className="btn btn--primary"
-                  disabled={busy || installing !== null}
+                  disabled={!profile || busy || installing !== null || inventoryUnavailable}
                   onClick={() => void onInstall(open)}
                   title={`pnpm 安装 ${marketSpecOf(open)} 到 ${profile}（会先弹确认框）`}
                 >
                   {installing === open.name ? <span className="spinner spinner--sm" aria-hidden="true" /> : null}
-                  安装到 {profile}
+                  {profile ? `安装到 ${profile}` : '选择配置后安装'}
                 </button>
               )}
               <button
                 type="button"
                 className="btn btn--ghost"
-                aria-expanded={picker}
+                aria-expanded={picker && !!profile && !inventoryUnavailable}
+                disabled={!profile || inventoryUnavailable}
                 onClick={() => setPicker((v) => !v)}
                 title={`列出 ${pkgOf(open)} 在 npm 上的所有版本，挑一个装`}
               >
@@ -1025,7 +1004,7 @@ export function MarketTab({ profile }: MarketTabProps) {
               ) : null}
             </div>
 
-            {picker ? (
+            {picker && profile && !inventoryUnavailable ? (
               <div className="mkt__picker">
                 <p className="mkt__picker-note">
                   下面列出 <span className="mono">{openPkg}</span> 在 npm 上的标签和版本，点一条就装那个版本；这会改{' '}
@@ -1058,10 +1037,10 @@ export function MarketTab({ profile }: MarketTabProps) {
             <section className="mkt__slot" aria-label="插件截图">
               <h3 className="mkt__slot-title">截图</h3>
               <PluginGallery
-                profile={profile}
-                name={pkgOf(open)}
+                profile={profile ?? ''}
+                name={openInstalled?.name ?? pkgOf(open)}
                 repository={open.url}
-                repositoryOnly={!open.npm}
+                repositoryOnly={!profile || (!open.npm && !openInstalled)}
                 compact
               />
             </section>

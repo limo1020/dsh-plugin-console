@@ -10,7 +10,8 @@
  * 绝不抛异常：拿不到图标就走 monogram。
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { enqueueIconRequest, whenIconVisible } from '../lib/deferred-plugin-icon'
 
 import '../styles/plugin-icon.css'
 
@@ -23,6 +24,8 @@ export interface PluginIconProps {
   radius?: number
   className?: string
   localOnly?: boolean
+  /** List icons wait until visible; detail and standalone icons remain eager. */
+  defer?: boolean
 }
 
 /* ------------------------------------------------------------------ *
@@ -51,13 +54,14 @@ function requestIcon(profile: string, name: string, localOnly: boolean): Promise
   const going = inflight.get(key)
   if (going) return going
 
-  const p = (async (): Promise<string | null> => {
+  const dsh = typeof window !== 'undefined' ? window.dsh : undefined
+  if (!dsh || typeof dsh.pluginIcon !== 'function') {
+    iconCache.set(key, null)
+    return Promise.resolve(null)
+  }
+
+  const p = Promise.resolve().then(async (): Promise<string | null> => {
     try {
-      const dsh = typeof window !== 'undefined' ? window.dsh : undefined
-      if (!dsh || typeof dsh.pluginIcon !== 'function') {
-        iconCache.set(key, null)
-        return null
-      }
       const res = await dsh.pluginIcon(profile, name, localOnly)
       const url = res && res.ok && typeof res.dataUrl === 'string' && res.dataUrl ? res.dataUrl : null
       iconCache.set(key, url)
@@ -68,7 +72,7 @@ function requestIcon(profile: string, name: string, localOnly: boolean): Promise
     } finally {
       inflight.delete(key)
     }
-  })()
+  })
 
   inflight.set(key, p)
   return p
@@ -98,25 +102,43 @@ export function monogramOf(name: string): string {
  * 组件
  * ------------------------------------------------------------------ */
 
-export function PluginIcon({ profile, name, size = 22, radius = 6, className, localOnly = false }: PluginIconProps) {
-  /** undefined = 还没结果（加载中）；null = 确认没有图；string = dataUrl */
-  const [dataUrl, setDataUrl] = useState<string | null | undefined>(() => cachedIcon(profile, name, localOnly))
+export function PluginIcon({
+  profile, name, size = 22, radius = 6, className, localOnly = false, defer = false
+}: PluginIconProps) {
+  const key = keyOf(profile, name, localOnly)
+  const placeholder = useRef<HTMLSpanElement>(null)
+  const [result, setResult] = useState<{ key: string; dataUrl: string | null }>()
+  const dataUrl = result?.key === key ? result.dataUrl : cachedIcon(profile, name, localOnly)
 
   useEffect(() => {
     const known = cachedIcon(profile, name, localOnly)
     if (known !== undefined) {
-      setDataUrl(known)
+      if (dataUrl !== known) setResult({ key, dataUrl: known })
       return
     }
+
     let alive = true
-    setDataUrl(undefined)
-    void requestIcon(profile, name, localOnly).then((url) => {
-      if (alive) setDataUrl(url)
-    })
+    const load = async () => {
+      if (!alive) return
+      const dataUrl = await requestIcon(profile, name, localOnly)
+      if (alive) setResult({ key, dataUrl })
+    }
+
+    let cancelQueued: (() => void) | undefined
+    const node = placeholder.current
+    const stopWatching = defer && node
+      ? whenIconVisible(node, (focused) => {
+        if (focused) void load()
+        else cancelQueued = enqueueIconRequest(load)
+      })
+      : undefined
+    if (!stopWatching) void load()
     return () => {
       alive = false
+      stopWatching?.()
+      cancelQueued?.()
     }
-  }, [profile, name, localOnly])
+  }, [profile, name, localOnly, defer, key, dataUrl])
 
   const box = { width: size, height: size, borderRadius: radius } as const
   const cls = className ? ` ${className}` : ''
@@ -134,7 +156,7 @@ export function PluginIcon({ profile, name, size = 22, radius = 6, className, lo
         data-icon-state="ready"
         onError={() => {
           forgetIcon(profile, name, localOnly)
-          setDataUrl(null)
+          setResult({ key, dataUrl: null })
         }}
       />
     )
@@ -145,6 +167,7 @@ export function PluginIcon({ profile, name, size = 22, radius = 6, className, lo
       className={`picon-ph${cls}`}
       style={{ ...box, fontSize: Math.max(9, Math.round(size * 0.46)) }}
       aria-hidden="true"
+      ref={placeholder}
       data-icon-state={dataUrl === undefined ? 'loading' : 'mono'}
       title={name}
     >

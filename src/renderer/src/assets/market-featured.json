@@ -1,0 +1,24 @@
+{
+  "name": "dsh-spotlight",
+  "owner": "0xsline",
+  "url": "https://github.com/0xsline/dsh-spotlight",
+  "description": {
+    "en": "Keyboard-first command palette for the DSH Web UI.",
+    "zh": "键盘优先的命令面板（command palette）。"
+  },
+  "npm": null,
+  "stars": 23,
+  "downloads": null,
+  "version": null,
+  "install": "dsh plugin --profile web add github:0xsline/dsh-spotlight",
+  "added": "2026-08-13",
+  "categories": [
+    "ui"
+  ],
+  "icon": null,
+  "deprecated": false,
+  "replacement": null,
+  "capabilities": [],
+  "capabilityCheckedAt": null,
+  "installed": false
+}
