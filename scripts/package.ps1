@@ -1,4 +1,4 @@
-# Optional Windows wrapper; run from any directory after pnpm install.
+﻿# Optional Windows wrapper; run from any directory after pnpm install.
 [CmdletBinding()]
 param([switch]$SkipChecks)
 

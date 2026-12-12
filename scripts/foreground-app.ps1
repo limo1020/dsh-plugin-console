@@ -1,4 +1,4 @@
-# 把探针用的那个 Electron 实例的窗口请到前台（窗口被压住时 CDP 截出来是黑屏）。
+﻿# 把探针用的那个 Electron 实例的窗口请到前台（窗口被压住时 CDP 截出来是黑屏）。
 # 只找命令行里带指定 user-data-dir 标记的进程，不会碰别的实例。
 param([string]$Tag = 'dsh-probe-9334')
 
