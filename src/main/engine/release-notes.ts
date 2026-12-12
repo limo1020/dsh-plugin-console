@@ -80,22 +80,20 @@ export function pickReleaseNotes(feed: unknown, before: string, target: string):
   const end = requestedReleaseVersion(target)
   if (!Array.isArray(feed) || !start || !end || compareVersions(start, end) >= 0) return null
   const releases = new Map<string, ReleaseItem>()
-  let hasTarget = false
   for (const raw of feed.slice(0, RELEASE_PAGE_SIZE)) {
     if (!record(raw) || raw.draft !== false || typeof raw.published_at !== 'string' || !raw.published_at) continue
     const version = requestedReleaseVersion(raw.tag_name)
     if (!version || compareVersions(start, version) >= 0 || compareVersions(version, end) > 0) continue
     // SemVer ignores build metadata for ordering, but the prerequisite target is an exact release tag.
     if (compareVersions(version, end) === 0 && version !== end) continue
-    if (version === end) hasTarget = true
     if (releases.has(version)) continue
     const text = cleanText(raw.body, 1600)
     if (!text) continue
     releases.set(version, { tag: String(raw.tag_name), version, title: cleanText(raw.name, 100), text })
   }
-  if (!hasTarget) return null
+  if (!releases.has(end)) return null
   const notes = [...releases.values()].sort((a, b) => compareVersions(b.version, a.version)).slice(0, MAX_NOTES)
-  return notes.length ? notes.map(({ tag, title, text }) => ({ tag, title, text })) : null
+  return notes.map(({ tag, title, text }) => ({ tag, title, text }))
 }
 
 type InstalledSource = {

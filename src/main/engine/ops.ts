@@ -48,7 +48,7 @@ import { uninstallOrder } from './uninstall-order'
 import { latestGitTag } from './remote'
 import { ensureHealthy } from './nethealth'
 import { safeLogText } from '../activity'
-import { addBundle, backupProfilePkg, bundleIndexOf, getBundles, hasDependency, readProfilePkg, removeBundle, setBundles } from './bundles'
+import { backupProfilePkg, editBundles, getBundles, hasDependency, planToggle, readProfilePkg, setBundles } from './bundles'
 
 /* ------------------------------------------------------------------ *
  * 类型 / 常量
@@ -67,9 +67,8 @@ interface Ctx {
   installRoot: string | null
   profile: string
   startedAt: number
-  changes: OpChange[]
+  changes: Map<string, OpChange>
   lines: string[]
-  failed: boolean
   cached: PluginRecord[] | null
   progress?: OpProgress
   lastProgressAt: number
@@ -144,17 +143,10 @@ function progressPhase(ctx: Ctx, hooks: OpHooks | undefined, phase: OpProgress['
 
 function addChange(ctx: Ctx, change: OpChange): void {
   /* 同一个包同名同动作只留最后一次，避免 UI 重复 */
-  const key = `${change.name}::${change.action}`
-  const idx = ctx.changes.findIndex((c) => `${c.name}::${c.action}` === key)
-  if (idx >= 0) {
-    ctx.changes[idx] = change
-    return
-  }
-  ctx.changes.push(change)
+  ctx.changes.set(`${change.name}::${change.action}`, change)
 }
 
 function fail(ctx: Ctx, hooks: OpHooks | undefined, message: string, code: number | null = null): OpResult {
-  ctx.failed = true
   logSystem(ctx, hooks, message)
   return finish(ctx, hooks, { ok: false, code, message, restartRequired: false })
 }
@@ -178,7 +170,7 @@ function finish(ctx: Ctx, _hooks: OpHooks | undefined, opts: FinishOpts): OpResu
     code: typeof opts.code === 'number' || opts.code === null ? opts.code : null,
     startedAt: ctx.startedAt,
     endedAt: Date.now(),
-    changes: ctx.changes.slice(),
+    changes: [...ctx.changes.values()],
     message: opts.message,
     restartRequired: opts.restartRequired === true,
     ...(opts.partial === true ? { partial: true } : {}),
@@ -403,15 +395,6 @@ function childEnvFor(snapshot: ReturnType<typeof settings.get> | null, proxy: st
   out.CI = '1'
   out.NO_COLOR = '1'
   return out
-}
-
-/** 读一份 bundles 快照；读不到就当空数组。 */
-function bundlesSnapshot(profileDir: string): string[] {
-  try {
-    return getBundles(profileDir)
-  } catch {
-    return []
-  }
 }
 
 /** 官方调和完 bundles 之后，把差异讲清楚（UI 靠 changes[] 渲染）。 */
@@ -785,33 +768,12 @@ export async function installPreview(profile: string, input: string): Promise<In
   let alreadyInstalled: string | null = null
   if (profileDir) {
     const probeName = resolvedName ?? parsed.packageName
-    try {
-      let installed = false
-      try {
-        installed = inventory.isInstalledPkg(profileDir, probeName ?? '')
-      } catch {
-        installed = false
-      }
-      if (!installed) {
-        try {
-          const list = await inventory.listPlugins(profile)
-          const hit = probeName ? list.find((r) => r.name === probeName) : undefined
-          if (hit) alreadyInstalled = `${hit.name}@${hit.version ?? '?'}`
-        } catch {
-          /* 清单读不到就不提示 */
-        }
-      } else if (probeName) {
-        try {
-          const list = await inventory.listPlugins(profile)
-          const hit = list.find((r) => r.name === probeName)
-          alreadyInstalled = hit ? `${hit.name}@${hit.version ?? '?'}` : `${probeName}@已安装`
-        } catch {
-          alreadyInstalled = `${probeName}@已安装`
-        }
-        warnings.push('这个包已经装过了，继续安装会按新 spec 覆盖版本')
-      }
-    } catch {
-      /* 忽略 */
+    if (probeName) {
+      const directory = realProfileDir || profileDir
+      const installed = inventory.isInstalledPkg(directory, probeName)
+      const [hit] = await inventory.listPluginsAtDirectory(profile, directory, { onlyNames: new Set([probeName]) })
+      alreadyInstalled = hit ? `${hit.name}@${hit.version ?? '?'}` : installed ? `${probeName}@已安装` : null
+      if (installed) warnings.push('这个包已经装过了，继续安装会按新 spec 覆盖版本')
     }
 
     /* 没 node_modules 说明 profile 还没初始化，第一次会很慢 */
@@ -835,12 +797,6 @@ export async function installPreview(profile: string, input: string): Promise<In
     warnings.push('只有 package.json 里声明了 dsh.bundle.patch 的包才会进加载列表；否则装了也只是普通依赖，不会加载')
   }
 
-  /* 去重，保持顺序 */
-  const dedup: string[] = []
-  for (const w of warnings) {
-    if (!dedup.includes(w)) dedup.push(w)
-  }
-
   return {
     parsed,
     resolvedName,
@@ -848,7 +804,7 @@ export async function installPreview(profile: string, input: string): Promise<In
     resolvedDescription,
     isDshPlugin,
     alreadyInstalled,
-    warnings: dedup,
+    warnings: [...new Set(warnings)],
     profile,
     ...(registryVerifiedVersion && realProfileDir && !alreadyInstalled
       ? { queueTarget: { dir: profileDir, realDir: realProfileDir } } : {}),
@@ -898,14 +854,11 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
     installRoot: null,
     profile,
     startedAt,
-    changes: [],
+    changes: new Map(),
     lines: [],
-    failed: false,
     cached: null,
     lastProgressAt: 0
   }
-
-  const post = (result: OpResult): OpResult => ({ ...result, opId, kind, profile, startedAt })
 
   const controller = new AbortController()
   active.set(opId, controller)
@@ -917,20 +870,20 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
     try {
       profileDir = env.getProfileDir(profile)
     } catch (err) {
-      return post(fail(ctx, hooks, `无法解析 profile 目录：${err instanceof Error ? err.message : String(err)}`))
+      return fail(ctx, hooks, `无法解析 profile 目录：${err instanceof Error ? err.message : String(err)}`)
     }
     ctx.profileDir = profileDir
     if (!profileDir || !existsSync(profileDir)) {
-      return post(fail(ctx, hooks, `profile 目录不存在：${profileDir || profile}`))
+      return fail(ctx, hooks, `profile 目录不存在：${profileDir || profile}`)
     }
     const realProfileDir = realpathSync(profileDir)
     if (req.queueTarget && (kind !== 'install' || req.queueTarget.dir !== profileDir ||
         req.queueTarget.realDir !== realProfileDir)) {
-      return post(fail(ctx, hooks, '队列的 profile 目录已变更，请重新预检'))
+      return fail(ctx, hooks, '队列的 profile 目录已变更，请重新预检')
     }
     const key = process.platform === 'win32' ? realProfileDir.toLowerCase() : realProfileDir
     ctx.profileDir = realProfileDir
-    if (writingProfiles.has(key)) return post(fail(ctx, hooks, '此 profile 正在处理另一项操作'))
+    if (writingProfiles.has(key)) return fail(ctx, hooks, '此 profile 正在处理另一项操作')
     writeKey = key
     writingProfiles.add(key)
 
@@ -984,29 +937,29 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
       if (!check.ok) {
         logSystem(ctx, hooks, `运行环境预检未通过（缺 ${check.missing ?? '未知'}）：${check.message}`)
         if (check.fix) logSystem(ctx, hooks, check.fix)
-        return post(fail(ctx, hooks, `${check.message}。${check.fix}`))
+        return fail(ctx, hooks, `${check.message}。${check.fix}`)
       }
     }
 
     // 持锁覆盖 pnpm 和之后的配置同步；同一操作不嵌套获取同一把锁。
     ctx.installRoot = env.getInstallRoot()
     return await dshpm.withOfficialLock(ctx.installRoot, path.join(ctx.profileDir, 'package.json'), async () => {
-      if (cancelled.has(ctx.opId)) return post(fail(ctx, hooks, '操作已取消，未修改配置'))
+      if (cancelled.has(ctx.opId)) return fail(ctx, hooks, '操作已取消，未修改配置')
       assertOperationScope(ctx)
       if (req.queueTarget) {
         const currentDir = env.getProfileDir(profile)
         if (!matchesQueueDirectory(req.queueTarget, currentDir)) {
-          return post(fail(ctx, hooks, '排队时的 profile 已变更，未写入'))
+          return fail(ctx, hooks, '排队时的 profile 已变更，未写入')
         }
       }
       switch (kind) {
         case 'install':
-          return post(await opInstall(ctx, hooks, req))
+          return opInstall(ctx, hooks, req)
         case 'uninstall':
-          return post(await opUninstall(ctx, hooks, req))
+          return opUninstall(ctx, hooks, req)
         case 'update':
         case 'update-all':
-          return post(await runPluginUpdate(req, kind === 'update-all', {
+          return runPluginUpdate(req, kind === 'update-all', {
             list: (fresh) => {
               if (fresh) ctx.cached = null
               return safeList(ctx, hooks)
@@ -1017,7 +970,7 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
               logSystem(ctx, hooks, backup ? `已备份 package.json → ${backup}` : 'package.json 不存在，跳过备份')
               ensurePnpmBaseline(ctx, hooks)
             },
-            bundles: () => bundlesSnapshot(ctx.profileDir),
+            bundles: () => getBundles(ctx.profileDir),
             reportBundleDiff: (before, after) => reportBundleDiff(ctx, hooks, before, after),
             checkUpdates: async (names) => updates.checkUpdates(ctx.profile, names, undefined, undefined, await safeList(ctx, hooks)),
             latestGitTag,
@@ -1042,41 +995,42 @@ export async function runOp(req: OpRequest, hooks?: OpHooks): Promise<OpResult> 
             sanitize: safeLogText,
             fail: (message) => fail(ctx, hooks, message),
             finish: (result) => finish(ctx, hooks, result)
-          }))
+          })
         case 'rollback':
-          return post(await opRollback(ctx, hooks, req))
+          return opRollback(ctx, hooks, req)
         case 'hold-update':
         case 'unhold-update': {
           const name = req.targets?.[0]
           const held = kind === 'hold-update'
-          const item = name ? findRecord(await safeList(ctx, hooks), name) : null
+          const [item] = name
+            ? await inventory.listPluginsAtDirectory(profile, ctx.profileDir, { onlyNames: new Set([name]) })
+            : []
           if (!name || req.targets?.length !== 1 || !item ||
               (held && (!item.installed || item.builtin || item.sourceKind === 'link' || item.sourceKind === 'workspace'))) {
-            return post(fail(ctx, hooks, '这个插件不能修改批量更新锁定'))
+            return fail(ctx, hooks, '这个插件不能修改批量更新锁定')
           }
           setUpdateHold(ctx.profileDir, name, held)
-          return post(finish(ctx, hooks, {
+          return finish(ctx, hooks, {
             ok: true, code: 0, message: `${held ? '已锁定批量更新' : '已解除批量更新锁定'}：${name}`, restartRequired: false
-          }))
+          })
         }
         case 'enable':
-          return post(await opToggle(ctx, hooks, req, true))
+          return opToggle(ctx, hooks, req, true)
         case 'disable':
-          return post(await opToggle(ctx, hooks, req, false))
+          return opToggle(ctx, hooks, req, false)
         case 'repair':
-          return post(await opRepair(ctx, hooks))
+          return opRepair(ctx, hooks)
         case 'install-manifest':
-          return post(await opInstallManifest(ctx, hooks, req))
+          return opInstallManifest(ctx, hooks, req)
         default:
-          return post(fail(ctx, hooks, `不认识的操作类型：${String(kind)}`))
+          return fail(ctx, hooks, `不认识的操作类型：${String(kind)}`)
       }
     }, { waitMs: 120_000, signal: controller.signal, required: kind === 'rollback' || (kind === 'install-manifest' && req.specs !== undefined) })
   } catch (err) {
     /* 兜底：任何漏网异常都在这里变成 ok:false */
     const message = safeLogText(err instanceof Error ? err.message : String(err))
-    ctx.failed = true
     logSystem(ctx, hooks, `操作异常终止：${message}`)
-    return post(finish(ctx, hooks, { ok: false, code: -1, message, restartRequired: false }))
+    return finish(ctx, hooks, { ok: false, code: -1, message, restartRequired: false })
   } finally {
     if (writeKey) writingProfiles.delete(writeKey)
     active.delete(opId)
@@ -1185,7 +1139,7 @@ async function opInstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest): 
   const beforeRecords = await safeList(ctx, hooks)
   const before = toSnapshot(beforeRecords)
   const beforeByName = new Map(beforeRecords.map((rec) => [rec.name, rec] as const))
-  const bundlesBefore = bundlesSnapshot(ctx.profileDir)
+  const bundlesBefore = getBundles(ctx.profileDir)
 
   /* 4. 跑 pnpm add（pnpm 自己会写 package.json） */
   /* 版本是**拼在 spec 里**传下来的，不单独占一个字段。
@@ -1259,36 +1213,29 @@ async function opInstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest): 
      * 官方通道已经在 reconcile() 里按「有没有 dsh.bundle.patch」调和过 bundles，
      * 这里只报差异，不再手写——手写会和宿主的判断打架（判据不同）。
      */
-    const diff = reportBundleDiff(ctx, hooks, bundlesBefore, bundlesSnapshot(ctx.profileDir))
+    const diff = reportBundleDiff(ctx, hooks, bundlesBefore, getBundles(ctx.profileDir))
     bundled = diff.added.length
   } else {
     const { forceBundle } = safeSettings()
-    const records = await safeList(ctx, hooks)
-    for (const name of added) {
-      const pkg = safeInstalledPkgJson(ctx.profileDir, name)
-      const shouldBundle = declaresBundle(pkg) || forceBundle
-      if (!shouldBundle) {
-        logSystem(
-          ctx,
-          hooks,
-          `${name} 装了但没进加载列表：它的 package.json 没有声明 dsh.bundle.patch，只会作为普通依赖存在`
-        )
-        continue
-      }
-      const okAdd = addBundle(ctx.profileDir, name)
-      if (okAdd) {
-        bundled += 1
-        const rec = findRecord(records, name)
-        addChange(ctx, {
-          name,
-          from: null,
-          to: rec?.version ?? after.get(name) ?? null,
-          action: 'bundled'
-        })
-        logSystem(ctx, hooks, `${name} 已加入加载列表，重启后加载`)
+    const load = added.filter((name) => {
+      if (forceBundle || declaresBundle(safeInstalledPkgJson(ctx.profileDir, name))) return true
+      logSystem(ctx, hooks, `${name} 装了但没进加载列表：没有声明 dsh.bundle.patch`)
+      return false
+    })
+    if (load.length) {
+      const write = editBundles(ctx.profileDir, (current) => {
+        const existing = new Set(current)
+        return [...current, ...load.filter((name) => !existing.has(name))]
+      })
+      if (write.ok) {
+        bundled = load.length
+        for (const name of load) {
+          addChange(ctx, { name, from: null, to: after.get(name) ?? null, action: 'bundled' })
+          logSystem(ctx, hooks, `${name} 已加入加载列表，重启后加载`)
+        }
       } else {
         postError = true
-        logSystem(ctx, hooks, `${name} 写入加载列表失败，请检查 profile 权限`)
+        logSystem(ctx, hooks, `写入加载列表失败：${write.error}`)
       }
     }
   }
@@ -1401,7 +1348,7 @@ async function opUninstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest)
   ensurePnpmBaseline(ctx, hooks)
 
   const before = await safeList(ctx, hooks)
-  const bundlesBefore = bundlesSnapshot(ctx.profileDir)
+  const bundlesBefore = getBundles(ctx.profileDir)
   const selected = new Set(targets)
   const neededBy = new Map<string, string[]>()
   for (const rec of before) {
@@ -1459,18 +1406,18 @@ async function opUninstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest)
         continue
       }
       if (run.code !== 0) logSystem(ctx, hooks, `${name} 的依赖声明已移除（命令退出码 ${String(run.code)}）`)
-    } else if (bundleIndexOf(ctx.profileDir, name) < 0) {
-      continue
     }
 
-    /* 官方通道的 reconcile() 已经把它从加载列表摘掉了，不要再动一次 */
-    if (!official && bundleIndexOf(ctx.profileDir, name) >= 0) {
-      if (!removeBundle(ctx.profileDir, name)) {
+    /* 官方通道的 reconcile() 已把它从加载列表摘掉。 */
+    if (!official) {
+      const write = editBundles(ctx.profileDir, (current) => current.filter((n) => n !== name))
+      if (!write.ok) {
         failedCount += 1
-        logSystem(ctx, hooks, `无法从加载列表移除 ${name}，请检查配置文件权限`)
+        logSystem(ctx, hooks, `无法从加载列表移除 ${name}：${write.error}`)
         continue
       }
-      addChange(ctx, { name, from: null, to: null, action: 'unbundled' })
+      if (!dependency && !write.changed) continue
+      if (write.changed) addChange(ctx, { name, from: null, to: null, action: 'unbundled' })
     }
     removedCount += 1
     removed.add(name)
@@ -1498,7 +1445,7 @@ async function opUninstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest)
     }
   }
 
-  if (sawOfficial) reportBundleDiff(ctx, hooks, bundlesBefore, bundlesSnapshot(ctx.profileDir))
+  if (sawOfficial) reportBundleDiff(ctx, hooks, bundlesBefore, getBundles(ctx.profileDir))
 
   ctx.cached = null
 
@@ -1518,80 +1465,34 @@ async function opUninstall(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest)
  * enable / disable
  * ------------------------------------------------------------------ */
 
-async function opToggle(
-  ctx: Ctx,
-  hooks: OpHooks | undefined,
-  req: OpRequest,
-  enable: boolean
-): Promise<OpResult> {
-  const targets = Array.isArray(req.targets) ? req.targets.filter((t) => typeof t === 'string' && t !== '') : []
-  if (targets.length === 0) return fail(ctx, hooks, enable ? '没有指定要启用的包' : '没有指定要停用的包')
-
-  const backup = backupProfilePkg(ctx.profileDir)
-  logSystem(ctx, hooks, backup ? `已备份 package.json → ${backup}` : 'package.json 不存在，跳过备份')
-
-  /* 读一次 state，全程在内存里改，最后一次写盘 */
-  let disabledMap: Record<string, number | null> = {}
-  try {
-    const st = state.readConsoleState(ctx.profileDir)
-    disabledMap = st && st.disabled && typeof st.disabled === 'object' ? { ...st.disabled } : {}
-  } catch (err) {
-    logSystem(ctx, hooks, `读取停用名单失败（按空处理）：${err instanceof Error ? err.message : String(err)}`)
-    disabledMap = {}
-  }
-
-  let okCount = 0
-  let failCount = 0
-
-  for (const name of targets) {
-    if (enable) {
-      /* 取回移出时的原下标 */
-      const rawIdx = Object.prototype.hasOwnProperty.call(disabledMap, name) ? disabledMap[name] : undefined
-      const at = typeof rawIdx === 'number' && rawIdx >= 0 ? rawIdx : undefined
-      const okAdd = addBundle(ctx.profileDir, name, at)
-      if (!okAdd) {
-        failCount += 1
-        logSystem(ctx, hooks, `启用失败（写 bundles 失败）：${name}`)
-        continue
-      }
-      delete disabledMap[name]
-      okCount += 1
-      addChange(ctx, { name, from: null, to: null, action: 'bundled' })
-      logSystem(
-        ctx,
-        hooks,
-        at === undefined ? `${name} 已加入加载列表（末尾）` : `${name} 已加入加载列表（恢复原位置 ${at}）`
-      )
-    } else {
-      const index = bundleIndexOf(ctx.profileDir, name)
-      const okRemove = removeBundle(ctx.profileDir, name)
-      if (!okRemove) {
-        failCount += 1
-        logSystem(ctx, hooks, `停用失败（写 bundles 失败）：${name}`)
-        continue
-      }
-      if (index >= 0 || !Object.hasOwn(disabledMap, name)) disabledMap[name] = index >= 0 ? index : null
-      okCount += 1
-      addChange(ctx, { name, from: null, to: null, action: 'unbundled' })
-      logSystem(ctx, hooks, `${name} 已移出加载列表（原位置 ${index >= 0 ? index : '未知'}）`)
-    }
-  }
-
-  let stateError = false
-  try {
-    if (okCount > 0) state.writeConsoleState(ctx.profileDir, { disabled: disabledMap, updatedAt: Date.now() })
-  } catch (err) {
-    stateError = true
-    logSystem(ctx, hooks, `写入停用名单失败：${err instanceof Error ? err.message : String(err)}`)
-  }
-
+function opToggle(ctx: Ctx, hooks: OpHooks | undefined, req: OpRequest, enable: boolean): OpResult {
+  const targets = new Set(req.targets?.filter((name) => typeof name === 'string' && name))
   const verb = enable ? '启用' : '停用'
-  const ok = failCount === 0 && okCount > 0 && !stateError
-  const message =
-    okCount === 0 ? `${verb}失败：没有生效的包` : failCount === 0 ? `已${verb} ${okCount} 个包` : `${verb}完成：成功 ${okCount} 个，失败 ${failCount} 个`
+  if (!targets.size) return fail(ctx, hooks, `没有指定要${verb}的包`)
 
-  return finish(ctx, hooks, { ok, partial: !ok && okCount > 0, code: ok ? 0 : 1,
-    message: stateError ? `${message}；停用记录未保存，见日志` : message, restartRequired: okCount > 0 })
+  const { disabled } = state.readConsoleState(ctx.profileDir, true)
+  let stateChanged = false
+  let changes: string[] = []
+  const write = editBundles(ctx.profileDir, (current, deps) => {
+    const plan = planToggle(current, deps, disabled, targets, enable)
+    stateChanged = plan.stateChanged
+    changes = plan.changes
+    return plan.bundles
+  })
+  if (!write.ok) return fail(ctx, hooks, write.error ?? '写入加载列表失败')
+  for (const name of changes) {
+    addChange(ctx, { name, from: null, to: null, action: enable ? 'bundled' : 'unbundled' })
+    logSystem(ctx, hooks, `${name} 已${verb}`)
+  }
+  const message = `已${verb} ${targets.size} 个包`
+  try {
+    if (stateChanged) state.writeConsoleState(ctx.profileDir, { disabled, updatedAt: Date.now() })
+  } catch (error) {
+    logSystem(ctx, hooks, `写入停用名单失败：${error instanceof Error ? error.message : String(error)}`)
+    return finish(ctx, hooks, { ok: false, code: 1, partial: write.changed, restartRequired: write.changed,
+      message: write.changed ? `${message}；停用记录未保存，见日志` : '停用记录未保存，见日志' })
+  }
+  return finish(ctx, hooks, { ok: true, code: 0, message, restartRequired: write.changed })
 }
 
 /* ------------------------------------------------------------------ *
@@ -1709,7 +1610,7 @@ async function opInstallManifest(
   logSystem(ctx, hooks, backup ? `已备份 package.json → ${backup}` : 'package.json 不存在，跳过备份')
   ensurePnpmBaseline(ctx, hooks)
 
-  const bundlesBefore = bundlesSnapshot(ctx.profileDir)
+  const bundlesBefore = getBundles(ctx.profileDir)
   progressPhase(ctx, hooks, 'preparing', pv.missing.length)
   logSystem(ctx, hooks, `开始批量安装 ${pv.missing.length} 个插件`)
   const run = await runPnpmOp(ctx, hooks, ['add', ...pv.specs], 15 * 60 * 1000)
@@ -1735,7 +1636,7 @@ async function opInstallManifest(
   const failed: Array<{ name: string; detail: string }> = []
   const installedNames: string[] = []
   const installedEntries: ManifestEntry[] = []
-  const bundlesAfterInstall = bundlesSnapshot(ctx.profileDir)
+  const bundlesAfterInstall = getBundles(ctx.profileDir)
   const bundles = new Set(bundlesAfterInstall)
   const { disabled } = state.readConsoleState(ctx.profileDir)
   const { forceBundle } = safeSettings()
@@ -1811,7 +1712,6 @@ async function opInstallManifest(
   }
 
   if (failed.length || !restored.ok || !specsRestored.ok || stateError) {
-    ctx.failed = true
 
     /*
      * 失败原因要按「原因」聚合，不能按「包」平铺。
@@ -1855,10 +1755,10 @@ async function opInstallManifest(
     return finish(ctx, hooks, {
       ok: false,
       /* 部分成功：界面按「部分完成」报，别把装好的那批一起打成红色失败 */
-      partial: ctx.changes.length > 0,
+      partial: ctx.changes.size > 0,
       code: run.code || 1,
       message,
-      restartRequired: ctx.changes.length > 0
+      restartRequired: ctx.changes.size > 0
     })
   }
 

@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
-import { RefreshCw } from 'lucide-react'
+import { ArrowLeftRight, RefreshCw } from 'lucide-react'
 import type { PluginRecord } from '../../../shared/types'
 import { api, toMessage } from '../api'
 import { compareProfiles, comparisonLoadStatus } from '../lib/profile-compare'
 import { useConsole } from '../lib/store'
+import { IconPlaceholder } from './PluginIcon'
 import '../styles/profile-compare.css'
 
 type Snapshot =
@@ -62,8 +63,12 @@ export default function ProfileCompare() {
       <header className="page-heading">
         <div>
           <h1 id="profile-compare-title">配置对比</h1>
-          <p>并排查看两个配置的差异，不会修改配置或切换当前工作区。</p>
+          <p>只读比较，不会修改或切换当前配置。</p>
         </div>
+        <button className="btn btn--sm" type="button" onClick={() => setRefreshIndex(i => i + 1)}
+          disabled={!left || !right || writableOperation || loading}>
+          <RefreshCw size={14} aria-hidden="true" /> 刷新对比
+        </button>
       </header>
       <div className="profile-compare__toolbar">
         <label>
@@ -77,6 +82,11 @@ export default function ProfileCompare() {
             {profiles.map(({ name }) => <option key={name} value={name}>{name}</option>)}
           </select>
         </label>
+        <button className="icon-btn profile-compare__swap" type="button" title="交换左右配置" aria-label="交换左右配置"
+          disabled={!left || !right || writableOperation}
+          onClick={() => setSelection({ left: right, right: left })}>
+          <ArrowLeftRight size={18} aria-hidden="true" />
+        </button>
         <label>
           <span>右侧配置</span>
           <select className="select" value={right} disabled={!right} onChange={e => {
@@ -88,10 +98,6 @@ export default function ProfileCompare() {
               <option key={name} value={name}>{name}</option>)}
           </select>
         </label>
-        <button className="btn btn--sm" type="button" onClick={() => setRefreshIndex(i => i + 1)}
-          disabled={!left || !right || writableOperation || loading}>
-          <RefreshCw size={14} aria-hidden="true" /> 刷新对比
-        </button>
       </div>
       {!right ? <p className="profile-compare__notice" role="status">至少需要两个可用配置才能对比。</p>
         : writableOperation ? <p className="profile-compare__notice" role="status">插件操作结束后将重新读取配置。</p>
@@ -112,8 +118,10 @@ export default function ProfileCompare() {
                   {differences.map(({ name, first, second, labels }) => (
                     <tr key={name}>
                       <th scope="row">
-                        <span className="mono">{name}</span>
-                        <span className="profile-compare__tag">{labels.join(' · ')}</span>
+                        <div className="profile-compare__plugin">
+                          <IconPlaceholder name={name} size={34} />
+                          <div><span>{name}</span><span className="profile-compare__tag">{labels.join(' · ')}</span></div>
+                        </div>
                       </th>
                       <td><ProfileCell plugin={first} /></td>
                       <td><ProfileCell plugin={second} /></td>

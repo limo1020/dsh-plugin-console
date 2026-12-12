@@ -34,3 +34,19 @@
   overflow: hidden;
   border: 1px solid var(--border-soft, #1a1f28);
 }
+
+.picon-ph[data-pigment="ink"] { --ink: #564c65; }
+.picon-ph[data-pigment="blue"] { --ink: #485f86; }
+.picon-ph[data-pigment="plum"] { --ink: #795778; }
+.picon-ph[data-pigment="jade"] { --ink: #3d7064; }
+.picon-ph[data-pigment="amber"] { --ink: #8b6028; }
+.picon-ph[data-pigment="orange"] { --ink: #995542; }
+.picon-ph[data-pigment] {
+  border: 0;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 15%, var(--bg-1));
+}
+:root:not([data-theme="light"]) .picon-ph[data-pigment] {
+  color: color-mix(in srgb, var(--ink) 36%, white);
+  background: color-mix(in srgb, var(--ink) 37%, var(--bg-1));
+}

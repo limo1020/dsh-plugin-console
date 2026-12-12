@@ -102,6 +102,7 @@ export function marketSpecOf(entry: MarketEntry): string {
   const repo = repoOfUrl(entry.url)
   if (repo) {
     const sub = subdirOfEntry(entry)
+    if (sub && /\s/.test(sub)) return '' // 不能悄悄改装仓库根目录。
     return sub ? `github:${repo}#${sub}` : `github:${repo}`
   }
 

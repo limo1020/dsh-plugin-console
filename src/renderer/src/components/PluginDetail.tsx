@@ -85,7 +85,7 @@ export function PluginDetail() {
             aria-label="关闭详情" title="关闭详情 (Esc)"><X size={16} /></button>
         </div>
         <div className="detail__identity detail-enter">
-          <PluginIcon profile={rec.profile} name={rec.name} size={48} radius={5} localOnly={state.localInventoryIcons} />
+          <PluginIcon profile={rec.profile} name={rec.name} size={52} radius={10} localOnly={state.localInventoryIcons} />
           <div className="detail__title">
             <h2 className="detail__name" title={rec.name}>{rec.name}</h2>
             <div className="detail__meta">
@@ -105,8 +105,16 @@ export function PluginDetail() {
             <Row k="原目录"><span className="mono selectable">{rec.brokenLink}</span></Row>
           </div>
         ) : null}
+        {pluginDesc(rec) ? <div className="detail__section">
+          <h3 className="sr-only">简介</h3>
+          <p className="detail__desc selectable">{pluginDesc(rec)}</p>
+          {descFromCatalog(rec) && rec.description ? <details className="detail__original">
+            <summary>查看原文</summary><p className="detail__desc selectable">{rec.description}</p>
+          </details> : null}
+        </div> : null}
+
         <div className="detail__section detail__version-section detail-enter">
-          <h3 className="detail__section-label">版本轨迹</h3>
+          <h3 className="sr-only">版本轨迹</h3>
           <div className="detail__version">
             <div className="detail__version-part">
               <span className="detail__version-label">当前版本</span>
@@ -131,14 +139,6 @@ export function PluginDetail() {
           </Row>
           {rec.updateError ? <p className={hasUpdateError(rec) ? 'detail__err' : 'detail__check-note'}>{rec.updateError}</p> : null}
         </div>
-
-        {pluginDesc(rec) ? <div className="detail__section">
-          <h3>简介</h3>
-          <p className="detail__desc selectable">{pluginDesc(rec)}</p>
-          {descFromCatalog(rec) && rec.description ? <details className="detail__original">
-            <summary>查看原文</summary><p className="detail__desc selectable">{rec.description}</p>
-          </details> : null}
-        </div> : null}
 
         <details className="detail__section">
           <summary><h3>来源和声明</h3><ChevronDown size={15} /></summary>

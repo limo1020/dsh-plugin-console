@@ -7,10 +7,10 @@
  * 插件台的「停用」语义是「从 dsh.profile.bundles 里移出」——移出前它排在第几位
  * 得自己记下来，才能原样恢复。所以用一份自己的小账本存 disabled 的下标。
  *
- * 读取失败返回空账本；写入失败由操作层回报，避免显示已保存。
+ * 浏览时读取失败返回空账本；启停时读写失败由操作层回报，避免显示已保存。
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 export interface ConsoleProfileState {
@@ -50,18 +50,17 @@ function normalizeDisabled(raw: unknown): Record<string, number | null> {
   return out
 }
 
-/** 读侧写账本；文件不存在 / 解析失败 / 读不动 → 空账本 */
-export function readConsoleState(profileDir: string): ConsoleProfileState {
+/** 浏览可降级，但写回前不能把损坏的旧账本当成空账本覆盖。 */
+export function readConsoleState(profileDir: string, strict = false): ConsoleProfileState {
   try {
-    const p = getStatePath(profileDir)
-    if (!p || !existsSync(p)) return emptyState()
-    const text = readFileSync(p, 'utf8')
-    if (!text.trim()) return emptyState()
-    const parsed = JSON.parse(text)
-    if (!isPlainObject(parsed)) return emptyState()
+    const parsed = JSON.parse(readFileSync(getStatePath(profileDir), 'utf8'))
+    if (!isPlainObject(parsed) || !isPlainObject(parsed.disabled)) throw Error('账本格式无效')
+    const disabled = normalizeDisabled(parsed.disabled)
+    if (strict && Object.keys(disabled).length !== Object.keys(parsed.disabled).length) throw Error('停用记录无效')
     const updatedAt = typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : 0
-    return { disabled: normalizeDisabled(parsed.disabled), updatedAt }
-  } catch {
+    return { disabled, updatedAt }
+  } catch (error) {
+    if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw Error('无法读取停用名单，未修改配置')
     return emptyState()
   }
 }

@@ -73,3 +73,19 @@ test('repository lookup comes from current inventory; repeated upstreams share o
     ['a', 1], ['b', 1], ['stale', 0], ['untrusted', 0], ['unknown', 0]
   ])
 })
+
+test('property: an older release cannot substitute for a missing or empty target, in either feed order', () => {
+  const intermediate = Array.from({ length: 6 }, (_, i) => release('v1.0.' + (i + 1)))
+  const target = release('v1.0.7')
+  const variants = [target, null, release('v1.0.7', ''), release('v1.0.7', '  \u202e\t'),
+    { ...target, draft: true }, { ...target, published_at: null }, release('1.0.7+other')]
+  for (const end of variants) for (let mask = 0; mask < 64; mask++) {
+    const subset = intermediate.filter((_, i) => mask & (1 << i))
+    const feed = [release('v1.0.0'), ...subset, end, ...subset, release('v1.0.8')]
+    const expected = end === target ? [target, ...subset.reverse()].slice(0, 5).map(r => r.tag_name) : null
+    for (const input of [feed, feed.toReversed()]) {
+      const notes = pickReleaseNotes(input, '1.0.0', '1.0.7')
+      assert.deepEqual(notes?.map(r => r.tag) ?? null, expected)
+    }
+  }
+})

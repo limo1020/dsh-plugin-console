@@ -257,14 +257,11 @@ export async function runPluginUpdate(req: OpRequest, all: boolean, runtime: Upd
       const changedSource = Boolean(rec && rec.spec !== pool.get(name)?.spec)
       const disappeared = before.has(name) && rec?.installed === false
       const changed = Boolean(rec?.installed && (from !== to || changedSource))
-      const verifiedPartialWrite = !stopped && all && run.code !== 0 && pool.get(name)?.sourceKind === 'npm' &&
-        verifiedNpmBatchWrite({
-          present: rec?.installed === true, before: from, after: to, wanted: wanted.get(name), spec: rec?.spec
-        })
-      const ok = !stopped && (verifiedPartialWrite || targetSatisfied({
-        present: rec?.installed === true, before: from, after: to, wanted: wanted.get(name),
-        commandSucceeded: run.code === 0, buildWarning, changedSource
-      }))
+      const observed = { present: rec?.installed === true, before: from, after: to, wanted: wanted.get(name) }
+      // A batch-level build warning cannot prove that this item's dependency was saved.
+      const ok = !stopped && (all && run.code !== 0 && pool.get(name)?.sourceKind === 'npm'
+        ? verifiedNpmBatchWrite({ ...observed, spec: rec?.spec })
+        : targetSatisfied({ ...observed, commandSucceeded: run.code === 0, buildWarning, changedSource }))
       if (changed) {
         updated++
         needsRestart = true
@@ -276,12 +273,12 @@ export async function runPluginUpdate(req: OpRequest, all: boolean, runtime: Upd
         runtime.addChange({ name, from, to, action: 'unchanged' })
       }
       if (ok) {
-        if (verifiedPartialWrite || buildWarning) commandWarning = true
+        if (run.code !== 0) commandWarning = true
         succeeded++
         const previous = pool.get(name)
         if (changed && previous && rec) checkpoints.push({ before: previous, after: rec })
         record(name, changed ? 'updated' : 'unchanged', to, buildWarning ? '有构建步骤未运行'
-          : verifiedPartialWrite ? '已核对写入的版本；批次命令仍报错，请查看运行日志' : undefined)
+          : run.code !== 0 ? '已核对写入的版本；批次命令仍报错，请查看运行日志' : undefined)
         runtime.log(`${name}：${from ?? '未知'} → ${to ?? '未知'}${buildWarning ? '（有构建步骤未运行）' : ''}`)
       } else {
         failures++
@@ -313,17 +310,19 @@ export async function runPluginUpdate(req: OpRequest, all: boolean, runtime: Upd
     runtime.log(`重新连接 ${links.length} 个本地插件`)
     const run = await runtime.run(['install'])
     runtime.progress('verifying')
+    const cancelled = runtime.isCancelled()
+    const stopReason = cancelled ? '操作已取消' : run.timedOut ? '更新超时' : run.incompatible.length ? '与当前 DSH 不兼容' : ''
     for (const name of links) {
-      if (run.code === 0 && !runtime.isCancelled() && runtime.installedOnDisk(name).present) {
+      const { present, version: actual } = runtime.installedOnDisk(name)
+      if (run.code === 0 && !stopReason && present) {
         succeeded++
         needsRestart = true
-        const actual = runtime.installedOnDisk(name).version
         record(name, 'unchanged', actual, '本地链接已重新连接')
         runtime.addChange({ name, from: before.get(name) ?? null, to: actual, action: 'unchanged' })
       } else {
         failures++
-        const detail = runtime.isCancelled() ? '操作已取消' : runtime.describeError(run.log) || '本地链接未恢复'
-        record(name, runtime.isCancelled() ? 'cancelled' : 'unverified', runtime.installedOnDisk(name).version, detail)
+        const detail = stopReason || runtime.describeError(run.log) || '本地链接未恢复'
+        record(name, cancelled ? 'cancelled' : 'unverified', actual, detail)
         reasons.add('本地链接未核实')
       }
     }

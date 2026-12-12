@@ -3,7 +3,7 @@ import { existsSync, statSync } from 'node:fs'
 import { constants as fsConstants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
-import { CH, EV } from '../shared/ipc'
+import { CH, EV, MAX_OP_TARGETS } from '../shared/ipc'
 import { MAX_STARTUP_EVIDENCE_BYTES } from '../shared/startup-evidence'
 import type { StartupReview } from '../shared/startup-review'
 import { parseStartupEvidence } from './engine/startup-evidence'
@@ -126,7 +126,7 @@ function requireOpRequest(value: unknown): asserts value is OpRequest {
   }
   requireProfileName(value.profile)
   const packageName = (name: unknown) => typeof name === 'string' && name.length <= 214 && PACKAGE_NAME.test(name)
-  if (value.targets !== undefined && (!Array.isArray(value.targets) || value.targets.length > 500 ||
+  if (value.targets !== undefined && (!Array.isArray(value.targets) || value.targets.length > MAX_OP_TARGETS ||
       !value.targets.every(packageName))) {
     throw new Error('无效的插件列表')
   }
@@ -148,7 +148,7 @@ function requireOpRequest(value: unknown): asserts value is OpRequest {
     throw new Error('无效或过长的安装来源')
   }
   for (const map of [value.versions, value.specs]) {
-    if (map !== undefined && (!isRecord(map) || Object.keys(map).length > 500 ||
+    if (map !== undefined && (!isRecord(map) || Object.keys(map).length > MAX_OP_TARGETS ||
         !Object.entries(map).every(([name, spec]) =>
           packageName(name) && typeof spec === 'string' && spec.length <= 2048 && !/[\u0000-\u001f]/.test(spec)))) {
       throw new Error('无效的插件版本或来源')
@@ -157,7 +157,7 @@ function requireOpRequest(value: unknown): asserts value is OpRequest {
   const updateFrom = value.updateFrom
   const validSource = (source: unknown) => typeof source === 'string' && source.length <= 4096 && !/[\u0000-\u001f]/.test(source)
   if (updateFrom !== undefined && ((value.kind !== 'update' && value.kind !== 'update-all') ||
-      !isRecord(updateFrom) || Object.keys(updateFrom).length > 500 ||
+      !isRecord(updateFrom) || Object.keys(updateFrom).length > MAX_OP_TARGETS ||
       !Object.entries(updateFrom).every(([name, row]) => packageName(name) && isRecord(row) &&
         validSource(row.spec) && (row.version === null || validSource(row.version))))) {
     throw new Error('无效的更新预览')
@@ -412,17 +412,18 @@ export function registerIpc(): void {
     if (opts !== undefined && (!isRecord(opts) ||
         (opts.strict !== undefined && typeof opts.strict !== 'boolean') ||
         (opts.withConsoleMetadata !== undefined && typeof opts.withConsoleMetadata !== 'boolean') ||
+        (opts.sizeOnly !== undefined && (typeof opts.sizeOnly !== 'boolean' || (opts.sizeOnly && !opts.sizeFor))) ||
         (opts.sizeFor !== undefined && (typeof opts.sizeFor !== 'string' || !PACKAGE_NAME.test(opts.sizeFor))))) {
       throw new Error('无效的插件列表选项')
     }
     const strict = isRecord(opts) && opts.strict === true
     const sizeFor = isRecord(opts) && typeof opts.sizeFor === 'string' ? opts.sizeFor : undefined
-    const withMetadata = !strict || (isRecord(opts) && opts.withConsoleMetadata === true)
-    if (withMetadata) void market.localCatalog()
-    const plugins = await inventory.listPlugins(profile, { ...(sizeFor ? { sizeFor } : {}), strict })
-    if (!withMetadata) return plugins
-    if (!plugins.length) return plugins
     const profileDir = env.getProfileDir(profile)
+    const onlyNames = sizeFor && isRecord(opts) && opts.sizeOnly ? new Set([sizeFor]) : undefined
+    const withMetadata = !onlyNames && (!strict || (isRecord(opts) && opts.withConsoleMetadata === true))
+    if (withMetadata) void market.localCatalog()
+    const plugins = await inventory.listPluginsAtDirectory(profile, profileDir, { sizeFor, strict, onlyNames })
+    if (!withMetadata || !plugins.length) return plugins
     const points = new Map(readRollbackPoints(profileDir).map((p) => [p.name, p]))
     let held: ReadonlySet<string> | undefined
     try { held = readUpdateHolds(profileDir) } catch { /* Keep inventory usable. Batch writes fail closed. */ }
@@ -448,7 +449,8 @@ export function registerIpc(): void {
       return { name: row.name, before: row.before, target: row.target }
     })
     if (!requests.length) return []
-    const installed = (await inventory.listPlugins(profile)).filter((plugin) => plugin.installed)
+    const onlyNames = new Set(requests.map((request) => request.name))
+    const installed = (await inventory.listPlugins(profile, { onlyNames })).filter((plugin) => plugin.installed)
     return loadRangeReleaseNotes(requests, installed, (url) => net.fetchWithRoute(url, {
       redirect: 'error', credentials: 'omit', headers: { accept: 'application/vnd.github+json' }
     }, readReleaseFeed, 4500))

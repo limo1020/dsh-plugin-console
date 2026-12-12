@@ -1,15 +1,8 @@
-/**
- * PluginIcon —— 插件图标（列表行 20px / 详情头部 56px 共用）。
- *
- * 三种状态：
- *   loading —— 显示首字母，图标就绪时替换
- *   ready   —— <img src={dataUrl}>，object-fit: contain，onError 降级到 monogram
- *   none    —— monogram 首字母占位（本机大多数插件没有图标，列表绝不能出现空洞）
- *
- * 缓存：模块级 Map + 在飞 Promise 去重，和主进程 engine/icon.ts 同思路。
- * 绝不抛异常：拿不到图标就走 monogram。
- */
-
+import {
+  Archive, BookOpenText, Braces, ClipboardList, CodeXml, FileOutput, FolderTree, GitBranch,
+  Globe, Layers, Leaf, Lightbulb, ListChecks, Music, Network, NotebookPen, Palette, PanelLeft,
+  Search, ShieldCheck, Store, Terminal
+} from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { enqueueIconRequest, whenIconVisible } from '../lib/deferred-plugin-icon'
 
@@ -98,9 +91,50 @@ export function monogramOf(name: string): string {
   return m ? m[0].toUpperCase() : '?'
 }
 
-/* ------------------------------------------------------------------ *
- * 组件
- * ------------------------------------------------------------------ */
+// Local glyphs only; always yield to an image supplied by the plugin.
+const glyphs = [
+  [/command|terminal|shell|cli/i, Terminal, 'ink'],
+  [/archive|backup|history|session/i, Archive, 'plum'],
+  [/note|memo|diary/i, NotebookPen, 'amber'],
+  [/markdown|docs?|readme|book/i, BookOpenText, 'jade'],
+  [/export|share|publish/i, FileOutput, 'orange'],
+  [/search|finder|grep/i, Search, 'blue'],
+  [/workspace|folder|directory/i, FolderTree, 'jade'],
+  [/network|request|inspect|proxy|http/i, Globe, 'orange'],
+  [/test|check|lint/i, ListChecks, 'jade'],
+  [/theme|paint|colou?r/i, Palette, 'plum'],
+  [/git|branch|worktree/i, GitBranch, 'amber'],
+  [/code|coding|editor/i, CodeXml, 'blue'],
+  [/graph|architecture|map/i, Network, 'ink'],
+  [/secure|security|privacy|purge/i, ShieldCheck, 'jade'],
+  [/context|memory/i, Layers, 'plum'],
+  [/music|audio/i, Music, 'orange'],
+  [/reasoning|thinking/i, Lightbulb, 'amber'],
+  [/sidebar|splitter/i, PanelLeft, 'blue'],
+  [/market|store/i, Store, 'ink'],
+  [/forest|garden/i, Leaf, 'jade'],
+  [/summary|todo|task/i, ClipboardList, 'blue'],
+  [/json|api|format/i, Braces, 'amber']
+] as const
+
+function placeholderFor(name: string) {
+  const pkg = name.slice(name.lastIndexOf('/') + 1)
+  return glyphs.find(([pattern]) => pattern.test(pkg))
+}
+
+export function IconPlaceholder({ name, size, radius = 8, className = '', loading = false, ref }: {
+  name: string; size: number; radius?: number; className?: string; loading?: boolean; ref?: React.Ref<HTMLSpanElement>
+}) {
+  const match = placeholderFor(name)
+  const Icon = match?.[1]
+  return (
+    <span className={`picon-ph ${className}`} aria-hidden="true" ref={ref} title={name}
+      style={{ width: size, height: size, borderRadius: radius, fontSize: Math.max(9, Math.round(size * .46)) }}
+      data-icon-state={loading ? 'loading' : 'mono'} data-pigment={match?.[2] ?? 'ink'}>
+      {Icon ? <Icon size={Math.round(size * .57)} strokeWidth={1.85} /> : monogramOf(name)}
+    </span>
+  )
+}
 
 export function PluginIcon({
   profile, name, size = 22, radius = 6, className, localOnly = false, defer = false
@@ -162,16 +196,6 @@ export function PluginIcon({
     )
   }
 
-  return (
-    <span
-      className={`picon-ph${cls}`}
-      style={{ ...box, fontSize: Math.max(9, Math.round(size * 0.46)) }}
-      aria-hidden="true"
-      ref={placeholder}
-      data-icon-state={dataUrl === undefined ? 'loading' : 'mono'}
-      title={name}
-    >
-      {monogramOf(name)}
-    </span>
-  )
+  return <IconPlaceholder name={name} size={size} radius={radius} className={className}
+    loading={dataUrl === undefined} ref={placeholder} />
 }

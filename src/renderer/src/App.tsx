@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { CircleAlert, X } from 'lucide-react'
 import { ConsoleProvider, useConsole } from './lib/store'
 import { api, toMessage } from './api'
@@ -11,8 +11,8 @@ import { PluginList } from './components/PluginList'
 import { RuntimeProvision } from './components/RuntimeProvision'
 import { SettingsDialog } from './components/SettingsDialog'
 import type { ProfilePickerHandle } from './components/ProfilePicker'
-import { SidebarShell } from './components/SidebarShell'
 import { StatusBar } from './components/StatusBar'
+import { SidebarShell } from './components/SidebarShell'
 import { TitleBar } from './components/TitleBar'
 import { Toasts } from './components/Toasts'
 import { fontStack } from './lib/fonts'
@@ -28,8 +28,8 @@ export function App() {
 function Shell() {
   const { state, actions, settings } = useConsole()
   const searchRef = useRef<HTMLInputElement>(null)
+  const focusOnReturn = useRef(false)
   const profileRef = useRef<ProfilePickerHandle>(null)
-  const keepSearchFocus = useRef(false)
   const detailRef = useRef<HTMLDivElement>(null)
   const lastDetail = useRef<HTMLDivElement | null>(null)
   const lastDetailId = useRef<string | null>(null)
@@ -37,9 +37,27 @@ function Shell() {
   const routesCanWarm = state.ready && !state.pluginsLoading
   useEffect(() => routesCanWarm ? warmWorkbenchOnIdle() : undefined, [routesCanWarm])
   const tabs = state.view === 'plugins'
+  const searchLibrary = useCallback(() => {
+    if (searchRef.current) {
+      searchRef.current.focus()
+      searchRef.current.select()
+      return
+    }
+    focusOnReturn.current = true
+    actions.setFilter('all')
+    actions.setView('plugins')
+  }, [actions])
+
+  useLayoutEffect(() => {
+    if (tabs && focusOnReturn.current) {
+      focusOnReturn.current = false
+      searchRef.current?.focus()
+      searchRef.current?.select()
+    }
+  }, [tabs])
   const selectedPlugin = tabs && state.selectedId ? state.plugins.find((plugin) => plugin.id === state.selectedId) : undefined
   const selected = Boolean(selectedPlugin)
-  const initialTheme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'
+  const initialTheme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
   const mode = state.settings ? settings.appearanceMode : initialTheme
 
   useLayoutEffect(() => {
@@ -58,14 +76,6 @@ function Shell() {
     style.setProperty('--console-ui-font', settings.uiFontFamily ? fontStack(settings.uiFontFamily, 'var(--font-ui-default)') : '')
     style.setProperty('--console-mono-font', settings.monoFontFamily ? fontStack(settings.monoFontFamily, 'var(--font-mono-default)') : '')
   }, [settings.uiFontFamily, settings.monoFontFamily])
-
-  useLayoutEffect(() => {
-    if (state.view !== 'plugins' || !keepSearchFocus.current) return
-    keepSearchFocus.current = false
-    const field = searchRef.current
-    if (!field) return
-    field.focus()
-  }, [state.view])
 
   useLayoutEffect(() => {
     const drawer = detailRef.current
@@ -109,8 +119,7 @@ function Shell() {
       if (!shortcut || state.confirm || state.settingsOpen) return
       event.preventDefault()
       if (shortcut === 'search') {
-        searchRef.current?.focus()
-        searchRef.current?.select()
+        searchLibrary()
       } else if (shortcut === 'profile') {
         profileRef.current?.focus()
       } else if (shortcut === 'logs') {
@@ -121,7 +130,7 @@ function Shell() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [actions, state.confirm, state.settingsOpen, state.view, state.selectedId, state.search,
+  }, [actions, searchLibrary, state.confirm, state.settingsOpen, state.view, state.selectedId, state.search,
     state.activeProfile, state.op, state.pluginsLoading])
 
   const envBroken = Boolean(state.fatal || (state.ready && missingEnvParts(state.runtime).length))
@@ -150,15 +159,10 @@ function Shell() {
     </div>
   ) : null
   return (
-    <div className="app">
-      <TitleBar profileRef={profileRef} searchRef={searchRef}
-        onSearchFromOtherView={() => {
-          keepSearchFocus.current = true
-          actions.setFilter('all')
-          actions.setView('plugins')
-        }} />
+    <div className="app" data-nav={settings.sidebarExpanded === false ? "compact" : "full"}>
+      <SidebarShell profileRef={profileRef} />
+      <TitleBar searchLibrary={searchLibrary} />
       <div className="app__body">
-        <SidebarShell />
         <main className="app__main">
           <OperationBar />
           {envBroken ? <EnvSetupCard /> : null}
@@ -172,7 +176,7 @@ function Shell() {
           ) : null}
           <div key={state.view} className={`app__view app__view--${state.view}`}>
             <ViewErrorBoundary fallback={<section className="workbench-view-error" role="alert">
-              <p>没能打开这个页面，侧栏仍可使用。</p>
+              <p>没能打开这个页面，工作区导航仍可使用。</p>
               <button type="button" className="btn" onClick={() => {
                 if (tabs) window.location.reload()
                 else actions.openPluginLibrary(false)

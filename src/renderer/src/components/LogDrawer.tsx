@@ -52,16 +52,18 @@ export function LogDrawer() {
     return () => { alive = false; off() }
   }, [])
 
-  const visible = useMemo(() => {
+  const { visible, levels } = useMemo(() => {
     const text = query.trim().toLowerCase()
+    const levels: Record<LogLevel, number> = { info: 0, success: 0, warn: 0, error: 0 }
     const rows: { entry: ActivityEntry; displayLevel: LogLevel }[] = []
     for (const entry of entries) {
       if (entry.at <= hiddenThrough || (source && entry.source !== source) ||
         (text && ![entry.message, entry.detail, entry.runId].some((field) => field?.toLowerCase().includes(text)))) continue
       const displayLevel = displayLogLevel(entry)
+      levels[displayLevel]++
       if (!level || level === displayLevel) rows.push({ entry, displayLevel })
     }
-    return rows
+    return { visible: rows, levels }
   }, [entries, source, level, query, hiddenThrough])
 
   const activeRunId = state.op?.opId
@@ -146,11 +148,16 @@ export function LogDrawer() {
             <option value="">所有来源</option>
             {Object.entries(SOURCES).map(([key, value]) => <option value={key} key={key}>{value}</option>)}
           </select>
-          <select className="input" aria-label="日志级别" value={level}
-            onChange={(event) => setLevel(event.target.value as LogLevel | '')}>
-            <option value="">所有级别</option>
-            {levelOrder.map((key) => <option value={key} key={key}>{LOG_LEVEL_LABELS[key]}</option>)}
-          </select>
+          <div className="activity-levels" role="group" aria-label="日志级别">
+            <button type="button" aria-pressed={!level} onClick={() => setLevel('')}>全部</button>
+            {levelOrder.map((key) => {
+              const Icon = LEVEL_ICONS[key]
+              return <button key={key} type="button" className={`activity-event--${key}`}
+                aria-pressed={level === key} onClick={() => setLevel(level === key ? '' : key)}>
+                <Icon size={15} aria-hidden="true" /> {LOG_LEVEL_LABELS[key]} <span>{levels[key]}</span>
+              </button>
+            })}
+          </div>
         </> : <select className="input" aria-label="操作结果" value={operationStatus}
           onChange={(event) => setOperationStatus(event.target.value as OperationHistoryState | '')}>
           <option value="">所有结果</option>

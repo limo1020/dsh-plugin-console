@@ -111,15 +111,6 @@ export function readPackageJson(dir: string): Record<string, any> | null {
   return readJsonFile(join(dir, 'package.json'))
 }
 
-/** 同步读 <profileDir>/package.json（UI 也能直接拿去用） */
-export function readProfileJson(profile: string): Record<string, any> | null {
-  try {
-    return readJsonFile(join(getProfileDir(profile), 'package.json'))
-  } catch {
-    return null
-  }
-}
-
 /* ------------------------------------------------------------------ *
  * profiles 概览
  * ------------------------------------------------------------------ */
@@ -249,7 +240,8 @@ function buildRecord(args: {
    */
   const installDecl = isPlainObject(dsh.install) ? (dsh.install as Record<string, any>) : {}
   const installGit = normalizeGitUrl(asStringOrNull(installDecl.git))
-  const repoGit = normalizeGitUrl(normalizeRepository(pkg?.repository))
+  const repository = normalizeRepository(pkg?.repository)
+  const repoGit = normalizeGitUrl(repository)
   const home = asStringOrNull(pkg?.homepage)
   const homeGit = home && /github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+/i.test(home) ? normalizeGitUrl(home) : null
   const remoteGitUrl = installGit ?? repoGit ?? homeGit
@@ -276,8 +268,8 @@ function buildRecord(args: {
     description: asStringOrNull(pkg?.description),
     // IPC 在返回清单时从本地插件目录补齐中文简介。
     descZh: null,
-    homepage: asStringOrNull(pkg?.homepage),
-    repository: normalizeRepository(pkg?.repository),
+    homepage: home,
+    repository,
     author: normalizeAuthor(pkg?.author),
     license: asStringOrNull(pkg?.license),
     keywords: asStringArray(pkg?.keywords),
@@ -313,7 +305,7 @@ function buildRecord(args: {
  * 数据源 = dependencies ∪ dsh.profile.bundles；排序：第三方优先 → inBundles 降序 → name 字典序。
  * 默认尽量给出可用记录；对比视图用 strict 区分空配置与读取失败。
  */
-type InventoryOptions = { sizeFor?: string; strict?: boolean }
+type InventoryOptions = { sizeFor?: string; strict?: boolean; onlyNames?: ReadonlySet<string> }
 
 export function listPlugins(profile: string, opts?: InventoryOptions): Promise<PluginRecord[]> {
   return listPluginsWithDirectory(profile, () => getProfileDir(profile), opts)
@@ -352,21 +344,10 @@ async function listPluginsWithDirectory(
     const state = readConsoleState(profileDir)
     const patchIds = readPatchDisabledIds(profileDir)
 
-    // 并集（去重、保持「deps 在前、bundles 独有的在后」）
-    const names: string[] = []
-    const seen = new Set<string>()
-    for (const n of Object.keys(deps)) {
-      if (!n || seen.has(n)) continue
-      seen.add(n)
-      names.push(n)
-    }
-    for (const n of bundlePositions.keys()) {
-      if (!n || seen.has(n)) continue
-      seen.add(n)
-      names.push(n)
-    }
-
+    // 先与清单求交，再访问磁盘。请求中的名字不能让我们读取清单外的包。
+    const names = opts?.onlyNames ?? new Set([...Object.keys(deps), ...bundlePositions.keys()])
     for (const name of names) {
+      if (!name || (!Object.hasOwn(deps, name) && !bundlePositions.has(name))) continue
       const rawSpec = deps[name]
       const spec = typeof rawSpec === 'string' ? rawSpec : ''
       out.push(

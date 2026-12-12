@@ -5,7 +5,6 @@ import './styles/tokens.css'
 import './styles/base.css'
 import './styles/components.css'
 import './styles/workspace.css'
-import './styles/editorial.css'
 import './styles/native-workbench.css'
 import { App } from './App'
 

@@ -1,9 +1,9 @@
 /* Stable two-column settings shell: only the content pane scrolls vertically. */
 .dialog.dialog--settings {
-  width: min(830px, calc(100vw - 28px));
+  width: min(900px, calc(100vw - 28px));
   max-width: 100%;
-  height: min(600px, calc(100dvh - 34px));
-  border-radius: 16px;
+  height: min(650px, calc(100dvh - 34px));
+  border-radius: var(--radius-lg);
   background: var(--workbench-surface);
   box-shadow: var(--shadow-2);
   overflow: hidden;
@@ -11,16 +11,13 @@
 
 .dialog--settings > .dialog__head {
   min-width: 0;
-  padding: 12px 18px;
+  padding: 14px 21px;
   background: var(--bg-1);
 }
 
 .dialog--settings .dialog__title {
   margin: 0;
-  font-size: 19px;
-  line-height: 1.2;
-  letter-spacing: -.035em;
-  font-weight: 680;
+  font: 700 21px/1.3 var(--font-editorial);
 }
 
 .dialog--settings .settings__close {
@@ -46,24 +43,25 @@
 
 .dialog--settings .settings__layout {
   display: grid;
-  grid-template-columns: 165px minmax(0, 1fr);
+  grid-template-columns: 195px minmax(0, 1fr);
   min-width: 0;
   gap: 0;
 }
 
 .dialog--settings .settings__nav {
   min-width: 0;
-  gap: 5px;
+  gap: 7px;
   overflow: auto;
-  padding: 16px 10px 12px;
-  background: var(--workbench-chrome);
+  padding: 22px 14px 16px;
+  background: var(--paper-nav);
   border-inline-end: 1px solid var(--border);
 }
 
 .dialog--settings .settings__nav-item {
   padding: 8px 11px;
+  color: var(--fg-1);
   gap: 8px;
-  min-height: 40px;
+  min-height: 43px;
   border-radius: 8px;
   font-size: var(--fs-sm);
   line-height: 1.3;
@@ -72,15 +70,17 @@
 .dialog--settings .settings__nav-item svg { flex: 0 0 auto; }
 .dialog--settings .settings__nav-item span { overflow-wrap: anywhere; }
 
-.dialog--settings .settings__nav-item.is-active {
-  background: var(--selection);
-  color: var(--fg-0);
-}
+.dialog--settings .settings__nav-item:hover { color: var(--fg-0); background: var(--bg-hover); }
+.dialog--settings .settings__nav-item:focus-visible { outline-color: var(--border-focus); }
+.dialog--settings .settings__nav-item.is-active { background: var(--bg-1); color: var(--fg-0); box-shadow: var(--cast); }
+.dialog--settings .settings__nav-item.is-active svg { color: var(--accent); }
+.dialog--settings .settings__nav-meta { color: var(--fg-2); font-size: 12px; }
 
 .dialog--settings .settings__pane {
   display: block;
   overflow-x: hidden;
-  padding: 24px 26px;
+  padding: 24px 25px;
+  background: var(--bg-0);
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
   overflow-wrap: anywhere;
@@ -88,20 +88,15 @@
 
 .dialog--settings .settings__pane-title {
   margin: 0 0 16px;
-  font-size: 25px;
-  font-weight: 680;
-  line-height: 1.2;
-  letter-spacing: -.04em;
+  font: 700 27px/1.35 var(--font-editorial);
   color: var(--fg-0);
 }
 
 .dialog--settings .settings__group .field {
   min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 14px 16px;
+  padding: 15px 0 10px;
+  border-block-start: 1px solid var(--border);
   gap: 8px;
-  background: var(--bg-1);
 }
 
 .dialog--settings .field__label { color: var(--fg-0); font-weight: 650; }
@@ -160,7 +155,8 @@
   .dialog--settings .settings__nav-item svg { width: 13px; height: 13px; }
   .dialog--settings .settings__nav-meta { padding-inline: 4px; }
   .dialog--settings .settings__pane { padding: 13px 8px; }
-  .dialog--settings .settings__group .field { padding: 10px; }
+  .dialog--settings .appearance { padding: 9px; }
+  .dialog--settings .settings__group .field { padding-block: 10px; }
   .dialog--settings .settings__group .field__row { flex-wrap: wrap; }
   .dialog--settings > .dialog__foot { padding-inline: 12px; }
 }
@@ -193,6 +189,6 @@
 }
 
 @keyframes settings-sheet-enter {
-  from { opacity: 0; transform: translateY(var(--travel-reveal)); }
+  from { opacity: .4; transform: translateY(14px) scale(.985); }
   to { opacity: 1; transform: none; }
 }

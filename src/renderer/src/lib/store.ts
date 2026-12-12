@@ -24,6 +24,7 @@ import { api, toMessage } from '../api'
 import { createDshAction } from './dsh-action'
 import { supportsFailureDiagnosis } from './failure-diagnosis'
 import type { previewUpdateRows } from './update-feedback'
+import { createSelectionActions } from './plugin-selection'
 import { createPluginUpdateActions } from './plugin-update-actions'
 import { createLocalInstallQueue, queueCandidate, sameQueueProfile, type QueueCandidate } from './local-install-queue'
 import { readUpdateReminders, reminderRows } from './update-reminders'
@@ -1421,121 +1422,13 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     toast
   }), [requestConfirm, runOp, toast])
 
-  /**
-   * 勾选池按 picks 取记录（三个批量操作共用）。
-   *
-   * 和 updateSelected 同一条纪律：名单以「确认弹窗里列出的」为准 —— 弹窗列了几个，
-   * 执行的就是几个。清单里已经不存在的包两边同时消失。
-   */
-  const pickedRecords = () => {
-    const profile = stateRef.current.activeProfile
-    if (!profile) return null
-    const picks = stateRef.current.picks
-    const list = stateRef.current.plugins.filter((p) => picks.includes(p.name))
-    return { profile, list }
-  }
+  const { disableSelected, enableSelected, uninstallSelected } = useMemo(() => createSelectionActions({
+    readState: () => stateRef.current,
+    requestConfirm,
+    runOp,
+    toast
+  }), [requestConfirm, runOp, toast])
 
-  /** 批量操作确认弹窗的名单（列全量，弹窗自己滚动） */
-  const batchBullets = (list: PluginRecord[]): string[] =>
-    list.map((p) => {
-      const state = p.brokenLink ? '链接失效' : !p.installed ? '未安装' : p.disabled ? '已停用' : p.inBundles ? '已纳入' : '未纳入'
-      return `${p.name}${p.version ? ` ${p.version}` : ''}（${state}${p.builtin ? '，官方内置' : ''}）`
-    })
-
-  /**
-   * 串行跑完一批单件操作。逐条 await：上一条的 pnpm 没落地，下一条不该起跑
-   * （pnpm 的 store 锁虽然会排队，但「并行 N 个进程互相等锁」在日志里是一片乱麻）。
-   * 每条跑完 runOp 内部自己刷新清单 / 弹结果条；这里最后补一句汇总。
-   *
-   * 单条失败不停批（最后汇总 x / N）；用户点「取消」停的是当前那一条 ——
-   * 这里顺着主进程带回的取消信号把整批停掉，不然「取消」只拦一条，剩下的
-   * 又自己跑起来，跟没取消一样。
-   */
-  const runBatch = async (
-    profile: string,
-    list: PluginRecord[],
-    kind: 'disable' | 'enable' | 'uninstall'
-  ) => {
-    const verb = kind === 'disable' ? '停用' : kind === 'enable' ? '启用' : '卸载'
-    let okCount = 0
-    for (const rec of list) {
-      const res = await runOp({ kind, profile, targets: [rec.name] }, `${verb} ${rec.name}`)
-      if (res?.ok) {
-        okCount += 1
-        continue
-      }
-      if (res && /取消|abort|cancel/i.test(res.message ?? '')) {
-        toast('warn', `已停止${verb}：完成 ${okCount} / ${list.length}`, '取消后剩余的条目没有执行。')
-        return
-      }
-    }
-    toast(
-      okCount === list.length ? 'success' : 'warn',
-      `${verb}完成：${okCount} / ${list.length}`,
-      okCount === list.length ? undefined : '失败的条目在操作日志里有完整输出。'
-    )
-  }
-
-  const disableSelected = useCallback(async () => {
-    const picked = pickedRecords()
-    if (!picked) return
-    const { profile, list } = picked
-    /* 只对「正在加载层里」的有意义：已经停用的再停一次是空操作 */
-    const targets = list.filter((p) => p.installed && !p.disabled)
-    if (targets.length === 0) {
-      toast('info', '勾选的插件都已经是停用状态')
-      return
-    }
-    const impact = disableImpactNotice(declaredDisableImpact(stateRef.current.plugins, targets))
-    requestConfirm({
-      title: `停用选中的 ${targets.length} 个包？`,
-      banner: impact ? { level: 'warn', text: impact } : undefined,
-      message: `把下面这些包从 profile「${profile}」的加载层（dsh.profile.bundles）里摘掉，已安装的文件不动。`,
-      bullets: batchBullets(targets),
-      notes: ['重启 DSH 后生效（这批包不再被加载）。随时可以勾回来「启用」。'],
-      confirmLabel: '停用选中',
-      onConfirm: () => void runBatch(profile, targets, 'disable')
-    })
-  }, [requestConfirm, toast])
-
-  const enableSelected = useCallback(async () => {
-    const picked = pickedRecords()
-    if (!picked) return
-    const { profile, list } = picked
-    const targets = list.filter((p) => p.installed && p.disabled)
-    if (targets.length === 0) {
-      toast('info', '勾选的插件没有处于停用状态')
-      return
-    }
-    requestConfirm({
-      title: `启用选中的 ${targets.length} 个包？`,
-      message: `把下面这些包放回 profile「${profile}」的加载层（按原来的位置顺序插回去）。`,
-      bullets: batchBullets(targets),
-      notes: ['重启 DSH 后生效。'],
-      confirmLabel: '启用选中',
-      onConfirm: () => void runBatch(profile, targets, 'enable')
-    })
-  }, [requestConfirm, toast])
-
-  const uninstallSelected = useCallback(async () => {
-    const picked = pickedRecords()
-    if (!picked) return
-    const { profile, list } = picked
-    const targets = list.filter((p) => p.removable)
-    if (targets.length === 0) {
-      toast('info', '勾选的插件都不可卸载（官方内置或被依赖）')
-      return
-    }
-    requestConfirm({
-      title: `卸载选中的 ${targets.length} 个包？`,
-      message: `从配置「${profile}」卸载以下插件。`,
-      bullets: batchBullets(targets),
-      notes: ['重启 DSH 后生效。本地链接的插件只会解除链接。'],
-      confirmLabel: '卸载选中',
-      danger: true,
-      onConfirm: () => void runBatch(profile, targets, 'uninstall')
-    })
-  }, [requestConfirm, toast])
   const togglePick = useCallback((name: string) => {
     const cur = stateRef.current.picks
     dispatch({
@@ -1788,7 +1681,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       dispatch({ type: 'deepBusy', name: rec.name })
       try {
         const revision = mutationSeq.current
-        const list = await api().plugins(rec.profile, { sizeFor: rec.name })
+        const list = await api().plugins(rec.profile, { sizeFor: rec.name, sizeOnly: true })
         const measured = list.find((item) => item.id === rec.id)
         const current = stateRef.current.plugins.find((item) => item.id === rec.id)
         if (revision === mutationSeq.current && stateRef.current.activeProfile === rec.profile

@@ -1,132 +1,47 @@
-/**
- * bundles.ts —— profile 的 package.json 读写层。
- *
- * 只做一件事：安全地读 / 改 `<profileDir>/package.json`，其中：
- *   - `dependencies`  = 装了什么；
- *   - `dsh.profile.bundles` = 实际会被加载的插件层（顺序有意义）。
- *
- * 写操作全部走「先备份 → 原子写（.tmp + rename）」；任何异常都转成返回值，不外抛。
- */
-
+/** Profile 清单：先备份，再通过同目录临时文件原子替换。 */
+import { randomUUID } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import path from 'node:path'
+import { join } from 'node:path'
 
 export interface WriteResult {
   ok: boolean
   error: string | null
+  changed?: boolean
 }
 
-const PKG_NAME = 'package.json'
-const BACKUP_DIR = '.dsh-console'
-const BACKUP_SUBDIR = 'backup'
+const PKG = 'package.json'
 
-/* ------------------------------------------------------------------ *
- * 读取
- * ------------------------------------------------------------------ */
+function isObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
 
-/** 同步读 profile 的 package.json；不存在 / 解析失败 → null */
 export function readProfilePkg(profileDir: string): any | null {
-  const file = path.join(profileDir, PKG_NAME)
   try {
-    if (!existsSync(file)) return null
-    const raw = readFileSync(file, 'utf8').replace(/^\uFEFF/, '')
-    const json = JSON.parse(raw)
-    if (!json || typeof json !== 'object' || Array.isArray(json)) return null
-    return json
+    const pkg = JSON.parse(readFileSync(join(profileDir, PKG), 'utf8').replace(/^\uFEFF/, ''))
+    return isObject(pkg) ? pkg : null
   } catch {
     return null
   }
 }
 
-/** 取 `dsh.profile.bundles`，永远返回 string[] */
 export function getBundles(profileDir: string): string[] {
-  const json = readProfilePkg(profileDir)
-  return readBundles(json)
+  const names = readProfilePkg(profileDir)?.dsh?.profile?.bundles
+  return Array.isArray(names) ? names.filter((n): n is string => typeof n === 'string') : []
 }
 
-function readBundles(json: any): string[] {
-  try {
-    const list = json?.dsh?.profile?.bundles
-    if (!Array.isArray(list)) return []
-    return list.filter((x: unknown): x is string => typeof x === 'string')
-  } catch {
-    return []
-  }
+export function hasDependency(profileDir: string, name: string): boolean {
+  const deps = readProfilePkg(profileDir)?.dependencies
+  return isObject(deps) && Object.hasOwn(deps, name)
 }
 
-function clone<T>(v: T): T {
-  try {
-    return JSON.parse(JSON.stringify(v)) as T
-  } catch {
-    return v
-  }
-}
-
-/** 保证 dsh.profile.bundles 路径存在（在传入的副本上原地建） */
-function ensureBundlePath(json: any): string[] {
-  if (!json.dsh || typeof json.dsh !== 'object' || Array.isArray(json.dsh)) json.dsh = {}
-  if (!json.dsh.profile || typeof json.dsh.profile !== 'object' || Array.isArray(json.dsh.profile)) {
-    json.dsh.profile = {}
-  }
-  if (!Array.isArray(json.dsh.profile.bundles)) json.dsh.profile.bundles = []
-  /* 清掉非字符串脏数据，保证后续 indexOf / splice 语义干净 */
-  json.dsh.profile.bundles = json.dsh.profile.bundles.filter((x: unknown) => typeof x === 'string')
-  return json.dsh.profile.bundles
-}
-
-/* ------------------------------------------------------------------ *
- * 写入
- * ------------------------------------------------------------------ */
-
-/** 原子写 package.json（2 空格缩进 / 结尾换行 / \n 行尾）；写前自动备份 */
-export function writeProfilePkg(profileDir: string, json: any): WriteResult {
-  const file = path.join(profileDir, PKG_NAME)
-  const tmp = `${file}.tmp`
-  try {
-    if (!existsSync(profileDir)) {
-      return { ok: false, error: `profile 目录不存在：${profileDir}` }
-    }
-    /* 先备份当前文件（有内容才备份） */
-    backupProfilePkg(profileDir)
-
-    const text = `${JSON.stringify(json, null, 2)}\n`
-    writeFileSync(tmp, text, { encoding: 'utf8' })
-    try {
-      renameSync(tmp, file)
-    } catch (err) {
-      try {
-        if (existsSync(tmp)) unlinkSync(tmp)
-      } catch {
-        /* 忽略 */
-      }
-      return { ok: false, error: `写入失败（rename）：${err instanceof Error ? err.message : String(err)}` }
-    }
-    return { ok: true, error: null }
-  } catch (err) {
-    try {
-      if (existsSync(tmp)) unlinkSync(tmp)
-    } catch {
-      /* 忽略 */
-    }
-    return { ok: false, error: `写入失败：${err instanceof Error ? err.message : String(err)}` }
-  }
-}
-
-/**
- * 把当前 package.json 拷到 `<profileDir>\.dsh-console\backup\package.json.<时间戳>.json`。
- * 返回备份文件绝对路径；没有源文件或拷贝失败 → null。
- */
 export function backupProfilePkg(profileDir: string): string | null {
-  const file = path.join(profileDir, PKG_NAME)
   try {
+    const dir = join(profileDir, '.dsh-console', 'backup')
+    const file = join(profileDir, PKG)
     if (!existsSync(file)) return null
-    const dir = path.join(profileDir, BACKUP_DIR, BACKUP_SUBDIR)
     mkdirSync(dir, { recursive: true })
-    const stamp = new Date()
-      .toISOString()
-      .replace(/[:.]/g, '-')
-      .replace(/Z$/, '')
-    const target = path.join(dir, `${PKG_NAME}.${stamp}.json`)
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').replace(/Z$/, '')
+    const target = join(dir, `${PKG}.${stamp}.${randomUUID()}.json`)
     copyFileSync(file, target)
     return target
   } catch {
@@ -134,69 +49,85 @@ export function backupProfilePkg(profileDir: string): string | null {
   }
 }
 
-/* ------------------------------------------------------------------ *
- * bundles 增删改
- * ------------------------------------------------------------------ */
+export function writeProfilePkg(profileDir: string, json: unknown): WriteResult {
+  const file = join(profileDir, PKG)
+  const tmp = `${file}.tmp`
+  if (!backupProfilePkg(profileDir)) return { ok: false, error: '无法备份 package.json，未修改配置' }
+  try {
+    writeFileSync(tmp, JSON.stringify(json, null, 2) + '\n', 'utf8')
+    renameSync(tmp, file)
+    return { ok: true, error: null, changed: true }
+  } catch (err) {
+    try { unlinkSync(tmp) } catch { /* 保留原错误 */ }
+    return { ok: false, error: `写入失败：${err instanceof Error ? err.message : String(err)}` }
+  }
+}
 
-/** 只改 `dsh.profile.bundles`，dsh.profile 下其它字段与整个 package.json 原样保留 */
+/** JSON.parse 已经给了独立快照；一次编辑只解析、备份、写入各一次。 */
+export function editBundles(
+  profileDir: string, edit: (current: readonly string[], deps: Readonly<Record<string, unknown>>) => string[]
+): WriteResult {
+  const pkg = readProfilePkg(profileDir)
+  if (!pkg) return { ok: false, error: `读不到 profile 的 package.json：${join(profileDir, PKG)}` }
+  const profile = pkg.dsh?.profile
+  const current = profile?.bundles ?? []
+  if ((pkg.dsh != null && !isObject(pkg.dsh)) || (profile != null && !isObject(profile)) ||
+      !Array.isArray(current) || current.some((n) => typeof n !== 'string')) {
+    return { ok: false, error: '加载列表格式异常，未修改配置' }
+  }
+  const next = edit(current, isObject(pkg.dependencies) ? pkg.dependencies : {})
+  if (current.length === next.length && next.every((n, i) => n === current[i])) {
+    return { ok: true, error: null, changed: false }
+  }
+  pkg.dsh ??= {}
+  pkg.dsh.profile ??= {}
+  pkg.dsh.profile.bundles = next
+  return writeProfilePkg(profileDir, pkg)
+}
+
 export function setBundles(profileDir: string, list: string[]): WriteResult {
-  const json = readProfilePkg(profileDir)
-  if (!json) {
-    return { ok: false, error: `读不到 profile 的 package.json：${path.join(profileDir, PKG_NAME)}` }
-  }
-  const next = clone(json)
-  const bundles = ensureBundlePath(next)
-  const cleaned = Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : []
-  bundles.length = 0
-  for (const name of cleaned) bundles.push(name)
-  return writeProfilePkg(profileDir, next)
+  return editBundles(profileDir, () => list)
 }
 
-/** 加一个 bundle 层；已存在直接返回（视为成功）。`at` 合法则插入该下标，否则 push 到末尾 */
-export function addBundle(profileDir: string, name: string, at?: number): boolean {
-  if (!name || typeof name !== 'string') return false
-  const json = readProfilePkg(profileDir)
-  if (!json) return false
-  const next = clone(json)
-  const bundles = ensureBundlePath(next)
-  if (bundles.includes(name)) return true
-  if (typeof at === 'number' && Number.isInteger(at) && at >= 0 && at <= bundles.length) {
-    bundles.splice(at, 0, name)
-  } else {
-    bundles.push(name)
+/** 用含停用项的完整顺序计算位置。若按每次移除后的下标记账，连续移出 A、B 会都记成 0。 */
+export function planToggle(
+  bundles: readonly string[], deps: Readonly<Record<string, unknown>>,
+  disabled: Record<string, number | null>, names: ReadonlySet<string>, enable: boolean
+) {
+  const visible = new Set(bundles)
+  const dormant = Object.keys(disabled)
+    .filter((name) => !visible.has(name) && (disabled[name] ?? -1) >= 0)
+    .sort((a, b) => disabled[a]! - disabled[b]!)
+  const order: string[] = []
+  let i = 0
+  for (const name of dormant) {
+    while (i < bundles.length && order.length < disabled[name]!) order.push(bundles[i++]!)
+    order.push(name)
   }
-  return writeProfilePkg(profileDir, next).ok
-}
+  while (i < bundles.length) order.push(bundles[i++]!)
 
-/** 从 bundles 移除；本来就不在也返回 true（幂等） */
-export function removeBundle(profileDir: string, name: string): boolean {
-  if (!name || typeof name !== 'string') return false
-  const json = readProfilePkg(profileDir)
-  if (!json) return false
-  const next = clone(json)
-  const bundles = ensureBundlePath(next)
-  const idx = bundles.indexOf(name)
-  if (idx < 0) return true
-  bundles.splice(idx, 1)
-  return writeProfilePkg(profileDir, next).ok
-}
-
-/** bundles 里第一个匹配的名字下标；不在返回 -1 */
-export function bundleIndexOf(profileDir: string, name: string): number {
-  try {
-    return getBundles(profileDir).indexOf(name)
-  } catch {
-    return -1
+  const slots = new Map<string, number>()
+  for (const [index, name] of order.entries()) {
+    if (names.has(name) && slots.has(name)) throw Error(`加载列表中 ${name} 重复，未修改配置`)
+    slots.set(name, index)
   }
-}
-
-/** 该名字是否在 dependencies 里 */
-export function hasDependency(profileDir: string, name: string): boolean {
-  const json = readProfilePkg(profileDir)
-  try {
-    const deps = json?.dependencies
-    return !!deps && typeof deps === 'object' && Object.prototype.hasOwnProperty.call(deps, name)
-  } catch {
-    return false
+  const changes: string[] = []
+  let stateChanged = false
+  for (const name of names) {
+    if (!visible.has(name) && !Object.hasOwn(deps, name) && !Object.hasOwn(disabled, name)) {
+      throw Error(`${name} 已不在配置中，请刷新后再试`)
+    }
+    if (visible.has(name) !== enable) changes.push(name)
+    if (enable) {
+      if (!slots.has(name)) order.push(name)
+      visible.add(name)
+      if (!Object.hasOwn(disabled, name)) continue
+      delete disabled[name]
+    } else {
+      if (!visible.delete(name) && Object.hasOwn(disabled, name)) continue
+      disabled[name] = slots.get(name) ?? null
+    }
+    stateChanged = true
   }
+  return { bundles: order.filter((name) => visible.has(name)), changes, stateChanged }
 }

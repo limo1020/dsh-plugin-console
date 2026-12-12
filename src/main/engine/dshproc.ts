@@ -341,13 +341,10 @@ async function inspect(target: string, terminate = false): Promise<DshStatus> {
  * 界面永远出不来（我们踩过这个坑）。再顺手清掉几个会干扰的 Electron 变量。
  */
 export function childEnvForDsh(extra?: Record<string, string>): NodeJS.ProcessEnv {
-  const out: NodeJS.ProcessEnv = { ...process.env }
-  delete out['ELECTRON_RUN_AS_NODE']
-  delete out['ELECTRON_NO_ATTACH_CONSOLE']
-  delete out['ELECTRON_FORCE_IS_PACKAGED']
-  delete out['ELECTRON_ENABLE_LOGGING']
-  if (extra) {
-    for (const [k, v] of Object.entries(extra)) out[k] = v
+  const out: NodeJS.ProcessEnv = { ...process.env, ...extra }
+  // Windows 环境变量名不区分大小写；复制到普通对象后需显式匹配。
+  for (const key of Object.keys(out)) {
+    if (/^ELECTRON_(RUN_AS_NODE|NO_ATTACH_CONSOLE|FORCE_IS_PACKAGED|ENABLE_LOGGING)$/i.test(key)) delete out[key]
   }
   return out
 }

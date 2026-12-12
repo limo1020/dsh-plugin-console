@@ -3,6 +3,7 @@ import { join } from 'node:path'
 
 import { DEFAULT_SETTINGS } from '../../shared/ipc'
 import type { GalleryImage, GalleryOptions, GalleryProgress, GalleryResult } from '../../shared/types'
+import { asObject, asText, repoText, shortMsg } from './asset-metadata'
 import { getProfileDir } from './env'
 import { pkgDir, readInstalledPkgJson } from './inventory'
 import * as net from './net'
@@ -234,46 +235,12 @@ function remember(key: string, value: GalleryResult): void {
  * 小工具
  * ------------------------------------------------------------------ */
 
-/** 永不抛的中文错误短句 */
-function shortMsg(e: unknown): string {
-  let s: string
-  if (e instanceof Error) s = e.message || e.name
-  else s = String(e)
-  s = s.replace(/\s+/g, ' ').trim()
-  return s.length > 160 ? `${s.slice(0, 160)}…` : s || '未知原因'
-}
-
 function mb(bytes: number): string {
   return (bytes / 1024 / 1024).toFixed(2)
 }
 
 function fail(name: string, error: string, warnings: string[] = []): GalleryResult {
   return { ok: false, name, images: [], origin: null, links: [], warnings, error }
-}
-
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return !!v && typeof v === 'object' && !Array.isArray(v)
-}
-
-function asObject(v: unknown): Record<string, unknown> | null {
-  return isPlainObject(v) ? v : null
-}
-
-function asText(v: unknown): string | null {
-  if (typeof v === 'string') {
-    const t = v.trim()
-    return t || null
-  }
-  return null
-}
-
-/** repository 可能是字符串，也可能是 { url: '...' } */
-function repoText(v: unknown): string | null {
-  const direct = asText(v)
-  if (direct) return direct
-  const o = asObject(v)
-  if (o) return asText(o.url) ?? asText(o.web)
-  return null
 }
 
 function registryBase(): string {
