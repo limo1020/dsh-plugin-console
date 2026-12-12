@@ -1,4 +1,6 @@
-import type { CSSProperties } from 'react'
+import type { Ref } from 'react'
+import logoUrl from '../assets/logo-64.png'
+import { ProfilePicker, type ProfilePickerHandle } from './ProfilePicker'
 import { Activity, ArrowUpCircle, Columns2, Layers3, PackagePlus, PanelLeftClose, PanelLeftOpen, Settings2, ShoppingBag, Type, type LucideIcon } from 'lucide-react'
 import { api } from '../api'
 import { useConsole, type ViewKey } from '../lib/store'
@@ -7,7 +9,7 @@ import '../styles/design-chrome.css'
 
 const PRIMARY_DESTINATIONS = 4
 
-export function SidebarShell() {
+export function SidebarShell({ profileRef }: { profileRef: Ref<ProfilePickerHandle> }) {
   const { state, actions, counts, settings } = useConsole()
   const collapsed = settings.sidebarExpanded === false
   const active = state.view === 'plugins' ? state.filter === 'updatable' ? 'updates' : 'plugins' : state.view
@@ -43,39 +45,39 @@ export function SidebarShell() {
       onPointerEnter={(event) => { if (event.pointerType === 'mouse') warmWorkbenchRoute(key) }}
       onClick={go}
     >
-      <Icon size={17} strokeWidth={1.65} aria-hidden="true" />
+      <Icon size={19} strokeWidth={1.65} aria-hidden="true" />
       <span className="native-nav__label">{label}</span>
       {count ? <span className="native-nav__count mono" aria-hidden="true">{count}</span> : null}
     </button>
   )
 
-  const activeIndex = items.findIndex(({ key }) => key === active)
   const toggleLabel = collapsed ? '展开导航栏' : '收起导航栏'
 
   return (
-    <aside className={`native-nav${collapsed ? ' native-nav--compact' : ''}`} aria-label="侧边栏">
+    <aside className="native-nav" aria-label="导航栏">
+      <div className="titlebar__brand">
+        <img className="titlebar__logo-img" src={logoUrl} width={36} height={36} alt="" draggable={false} />
+        <div className="titlebar__app">DSH 插件台</div>
+      </div>
+      <div className="workbench-titlebar__switch"><ProfilePicker profileRef={profileRef} /></div>
       <nav className="native-nav__destinations" aria-label="工作区导航">
-        {activeIndex >= 0 ? (
-          <span className="native-nav__indicator" aria-hidden="true"
-            data-secondary={activeIndex >= PRIMARY_DESTINATIONS || undefined}
-            style={{ '--nav-index': activeIndex } as CSSProperties} />
-        ) : null}
         <div className="native-nav__group" role="group" aria-label="插件">
           {items.slice(0, PRIMARY_DESTINATIONS).map(renderDestination)}
         </div>
         <div className="native-nav__group" role="group" aria-label="工具">
           {items.slice(PRIMARY_DESTINATIONS).map(renderDestination)}
         </div>
+        <span className="native-nav__marker" aria-hidden="true" />
       </nav>
       <div className="native-nav__settings">
         <button type="button" className="native-nav__item native-nav__preferences" onClick={actions.openSettings}
           title="环境与设置" aria-label="环境与设置">
-          <Settings2 size={17} strokeWidth={1.65} aria-hidden="true" />
+          <Settings2 size={19} strokeWidth={1.65} aria-hidden="true" />
           <span className="native-nav__label">设置</span>
         </button>
         <button type="button" className="native-nav__item native-nav__compact" onClick={() => void toggleSidebar()}
           title={toggleLabel} aria-label={toggleLabel}>
-          {collapsed ? <PanelLeftOpen size={17} aria-hidden="true" /> : <PanelLeftClose size={17} aria-hidden="true" />}
+          {collapsed ? <PanelLeftOpen size={19} aria-hidden="true" /> : <PanelLeftClose size={19} aria-hidden="true" />}
           <span className="native-nav__label">{toggleLabel}</span>
         </button>
       </div>

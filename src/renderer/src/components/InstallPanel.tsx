@@ -7,6 +7,7 @@
  */
 
 import { lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { FileInput, FolderOpen, GitBranch, Link2, Package, Search, ShoppingBag, Terminal, type LucideIcon } from 'lucide-react'
 import type { InstallPreview, ManifestPreview, SearchHit, VersionOption } from '../../../shared/types'
 import { matchesInstallPreview } from '../lib/install-preview'
 import { queueCandidate } from '../lib/local-install-queue'
@@ -39,12 +40,12 @@ function installedVersionOf(
   return plugins.find((p) => p.profile === profile && p.name === name && p.installed)?.version ?? undefined
 }
 
-const TABS: { key: Tab; label: string; hint: string }[] = [
-  { key: 'auto', label: '智能输入', hint: 'GitHub URL / owner/repo / npm 包名，装之前先预检' },
-  { key: 'search', label: '搜索 npm', hint: '按关键词搜 registry，命中直接装' },
-  { key: 'manual', label: '手动 spec', hint: '任意 pnpm spec，跳过预检' },
-  { key: 'manifest', label: '导入清单', hint: '选一份导出的清单 JSON，批量装回来（装之前给预览和确认）' },
-  { key: 'market', label: '插件市场', hint: '浏览社区插件目录' }
+const TABS: { icon: LucideIcon; key: Tab; label: string; hint: string }[] = [
+  { key: 'auto', icon: Link2, label: '智能输入', hint: 'GitHub URL / owner/repo / npm 包名，装之前先预检' },
+  { key: 'search', icon: Search, label: '搜索 npm', hint: '按关键词搜 registry，命中直接装' },
+  { key: 'manual', icon: Terminal, label: '手动 spec', hint: '任意 pnpm spec，跳过预检' },
+  { key: 'manifest', icon: FileInput, label: '导入清单', hint: '选一份导出的清单 JSON，批量装回来（装之前给预览和确认）' },
+  { key: 'market', icon: ShoppingBag, label: '插件市场', hint: '浏览社区插件目录' }
 ]
 
 export function InstallPanel() {
@@ -141,7 +142,7 @@ export function InstallPanel() {
               安装需要一个目标 profile，而 profile 在 .dsh 目录里。现在还没找到能用的
               Node / pnpm 运行时（或者 .dsh 下还没有 profile）。
               <br />
-              下面两个按钮随便点一个就能自己解决，不用手打路径。
+              先自动检测，找不到再手动选择。
             </>
           }
           action={{
@@ -200,7 +201,7 @@ export function InstallPanel() {
             onKeyDown={(e) => onTabKey(e, i)}
             title={t.hint}
           >
-            {t.label}
+            <t.icon aria-hidden="true" size={17} strokeWidth={1.8} /> {t.label}
           </button>
         ))}
       </div>
@@ -304,12 +305,12 @@ function AutoTab({ profile, busy }: { profile: string; busy: boolean }) {
 
   return (
     <div className="install__pane">
-      <label className="field">
-        <span className="field__label">仓库地址 / 包名</span>
+      <div className="field">
+        <span className="field__label">添加插件到 <strong>{profile}</strong></span>
         <div className="field__row">
           <input
             className="input input--mono input--lg"
-            placeholder="https://github.com/owner/repo  或  owner/repo"
+            placeholder="粘贴 GitHub 地址或输入 npm 包名"
             value={input}
             onChange={(e) => { setInput(e.target.value); setPickOpen(false) }}
             spellCheck={false}
@@ -343,11 +344,9 @@ function AutoTab({ profile, busy }: { profile: string; busy: boolean }) {
           </button>
         </div>
         <span className="field__hint">
-          还认 <code>owner/repo</code>、<code>github:owner/repo#分支</code>、npm 包名、
-          <code>包名@版本</code>、tarball 直链、<code>link:相对路径</code>。
-          安装会写进当前 profile（{profile}）的 package.json 依赖，并跑 pnpm。日志在下方日志抽屉。
+          先检查来源和版本。确认安装后，pnpm 才会修改此配置的 package.json。
         </span>
-      </label>
+      </div>
 
       {pickOpen && input.trim() ? (
         <div className="install__picker">
@@ -432,12 +431,14 @@ function AutoTab({ profile, busy }: { profile: string; busy: boolean }) {
       ) : null}
 
       {!input.trim() ? (
-        <EmptyState
-          compact
-          icon="⇢"
-          title="输入点什么开始"
-          hint="支持 GitHub 仓库 URL、owner/repo、github:owner/repo#branch、npm 包名、包名@版本、tarball 直链、link:相对路径。"
-        />
+        <section className="install__guide" aria-label="支持的来源示例">
+          <h2>支持的输入格式</h2>
+          <dl>
+            <div><dt><GitBranch aria-hidden="true" size={19} /> GitHub</dt><dd>owner/repo</dd><dd>github:owner/repo#branch</dd></div>
+            <div><dt><Package aria-hidden="true" size={19} /> npm</dt><dd>@scope/package</dd><dd>package@1.2.0</dd></div>
+            <div><dt><FolderOpen aria-hidden="true" size={19} /> 文件</dt><dd>link:./my-plugin</dd><dd>https://…/plugin.tgz</dd></div>
+          </dl>
+        </section>
       ) : null}
     </div>
   )
@@ -487,7 +488,7 @@ function SearchTab({ profile, busy }: { profile: string; busy: boolean }) {
 
   return (
     <div className="install__pane">
-      <label className="field">
+      <div className="field">
         <span className="field__label">npm 关键词</span>
         <div className="field__row">
           <input
@@ -499,8 +500,8 @@ function SearchTab({ profile, busy }: { profile: string; busy: boolean }) {
             aria-label="搜索 npm"
           />
         </div>
-        <span className="field__hint">走 registrySearch(query, 25)，最多 25 条。</span>
-      </label>
+        <span className="field__hint">从 npm 注册表中查找，最多返回 25 个匹配项。</span>
+      </div>
 
       {err ? <div className="banner banner--danger" role="alert">搜索失败：{err}</div> : null}
 
@@ -626,8 +627,8 @@ function ManualTab({ profile, busy }: { profile: string; busy: boolean }) {
 
   return (
     <div className="install__pane">
-      <label className="field">
-        <span className="field__label">pnpm spec（原样传下去）</span>
+      <div className="field">
+        <span className="field__label">pnpm spec（不预检）</span>
         <div className="field__row">
           <input
             className="input input--mono input--lg"
@@ -661,7 +662,7 @@ function ManualTab({ profile, busy }: { profile: string; busy: boolean }) {
         <span className="field__hint">
           跳过 installPreview，直接把字符串交给 pnpm add。左边包名认不出来就用这里。
         </span>
-      </label>
+      </div>
 
       {pickOpen && spec.trim() ? (
         <div className="install__picker">

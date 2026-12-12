@@ -48,6 +48,8 @@ import type {
   WindowState
 } from './types'
 
+export const MAX_OP_TARGETS = 500
+
 /** 请求-响应型通道（ipcRenderer.invoke） */
 export const CH = {
   activityList: 'api:activity-list',
@@ -171,7 +173,7 @@ export interface DshConsoleApi {
   onNetHealthChanged(cb: (value: NetHealth) => void): () => void
   runtimeInfo(): Promise<RuntimeInfo>
   profiles(): Promise<ProfileSummary[]>
-  plugins(profile: string, opts?: { sizeFor?: string; strict?: boolean; withConsoleMetadata?: boolean }): Promise<PluginRecord[]>
+  plugins(profile: string, opts?: { sizeFor?: string; sizeOnly?: boolean; strict?: boolean; withConsoleMetadata?: boolean }): Promise<PluginRecord[]>
 
   releaseNotes(profile: string, rows: readonly ReleaseNoteRequest[]): Promise<ReleaseNoteResult[]>
   checkUpdates(profile: string, names?: string[]): Promise<Record<string, PluginRecord>>

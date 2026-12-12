@@ -235,12 +235,12 @@ function FontEditor({ roles, draft, fonts, disabled, onChange, stateOf }: FontEd
       <section className="fp__samples" aria-label="实时预览">
         <h2 className="section-title">实时预览</h2>
         {roles.map(({ key, label, fallback }) => (
-          <div className="fp__sample" key={key}>
+          <div className="fp__sample" key={key} data-role={key}>
             <span className="fp__sample-label">{label}</span>
             {key === 'text' ? (
               <div className="fp__sample-text" style={{ fontFamily: fontStack(draft[key], fallback) }}>
-                <div>插件工作台 · Aa 012345</div>
-                <span>版本已更新 · The quick brown fox.</span>
+                <div>月上群山 <span>Aa</span></div>
+                <small>插件工作台 · The quick brown fox · 0123456789</small>
               </div>
             ) : (
               <pre style={{ fontFamily: fontStack(draft[key], fallback) }}>

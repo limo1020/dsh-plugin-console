@@ -135,3 +135,23 @@ test('external load-list removal refuses rollback without invoking npm', async (
   assert.equal(result.ok, false)
   assert.deepEqual(f.writes, [])
 })
+
+test('property: rollback guards the target dependency before installation, before writing order and on final verification', async () => {
+  for (const stage of [1, 2, 3]) for (const drift of [null, '^1.0.0', '1.9.0', 'npm:other@1.2.0']) {
+    const f = fixture()
+    let reads = 0
+    const result = await executeRollback(pointForA(), {
+      ...f.runtime,
+      readState() {
+        if (++reads !== stage) return f.state
+        const dependencies = { ...f.state.dependencies }
+        if (drift === null) delete dependencies.a
+        else dependencies.a = drift
+        return { ...f.state, dependencies }
+      }
+    })
+    assert.equal(result.ok, false, 'stage ' + stage + ': ' + drift)
+    assert.equal(result.changed, stage !== 1)
+    assert.equal(f.writes.length, stage - 1)
+  }
+})

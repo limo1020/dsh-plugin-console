@@ -1,19 +1,23 @@
 import assert from 'node:assert/strict'
-import { readFileSync, statSync } from 'node:fs'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
 import test from 'node:test'
 import { parse } from 'yaml'
 
 const root = new URL('../', import.meta.url)
 const builder = parse(readFileSync(new URL('electron-builder.yml', root), 'utf8'))
 
-test('the configured NSIS include preserves its UTF-8 BOM', () => {
+test('property: NSIS and non-ASCII PowerShell scripts are valid UTF-8 with a BOM', () => {
   const include = builder.nsis?.include
   assert.ok(include, 'Electron Builder must include the project NSIS customization')
-  const script = readFileSync(new URL(include, root))
-  assert.deepEqual(script.subarray(0, 3), Buffer.from([0xef, 0xbb, 0xbf]),
-    'makensis requires a UTF-8 BOM on this included file')
-  // Decoding the rest also catches accidental conversion to a local code page.
-  new TextDecoder('utf-8', { fatal: true }).decode(script)
+  const scripts = readdirSync(new URL('scripts/', root)).filter(name => /\.ps1$/i.test(name))
+  assert.ok(scripts.includes('package.ps1'))
+  for (const path of [include, ...scripts.map(name => 'scripts/' + name)]) {
+    const bytes = readFileSync(new URL(path, root))
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    if (path === include || /[^\x00-\x7f]/.test(text)) {
+      assert.deepEqual(bytes.subarray(0, 3), Buffer.from([0xef, 0xbb, 0xbf]), path + ' needs a UTF-8 BOM')
+    }
+  }
 })
 
 test('the tray assets and bundled pnpm ship as external resources', () => {

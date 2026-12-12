@@ -1,42 +1,40 @@
 :root {
   color-scheme: dark;
-  --bg-0: #151515;
-  --bg-1: #1b1b1b;
-  --bg-2: #242424;
-  --bg-3: #2d2d2d;
-  --bg-sunken: #111111;
-  --bg-hover: #222222;
-  --bg-active: #303030;
-  --fg-0: #f3f3f3;
-  --fg-1: #d3d3d3;
-  --fg-2: #a6a6a6;
-  --fg-3: #8d8d8d;
-  --fg-inverse: #151515;
-  --border: #333333;
-  --border-soft: #2a2a2a;
-  --border-strong: #4b4b4b;
-  --accent-default: #ededed;
-  --accent-default-hi: #ffffff;
-  --accent-fg: #151515;
-  --selection: #292929;
-  --workbench-chrome: #171717;
-  --workbench-surface: #1d1d1d;
-  --workbench-well: #161616;
+  --bg-0: #202020;
+  --bg-1: #282828;
+  --bg-2: #2d2d2d;
+  --bg-3: #353535;
+  --bg-sunken: #1a1a1a;
+  --bg-hover: #313131;
+  --bg-active: #3b3b3b;
+  --fg-0: #f6f6f6;
+  --fg-1: #d9d9d9;
+  --fg-2: #bcbcbc;
+  --fg-3: #aeaeae;
+  --fg-inverse: #232323;
+  --border: #404040;
+  --border-soft: #363636;
+  --border-strong: #5e5e5e;
+  --accent-default: #d8d8d8;
+  --accent-default-hi: #efefef;
+  --accent-fg: #242424;
+  --selection: #424242;
+  --workbench-chrome: #202020;
+  --workbench-surface: var(--bg-1);
+  --workbench-well: var(--bg-0);
+  --paper-nav: #252525;
+  --paper-ink: #343434;
+  --paper-ink-fg: #fafafa;
+  --paper-subtle: #2f2f2f;
+  --paper-action: #ececec;
+  --paper-action-fg: #232323;
   --workbench-elevation: 0 2px 8px #0003;
-  /* Shared geometry for the library overview and market feature. */
-  --overview-min-height: clamp(113px, 25vh, 219px);
-  --overview-radius: 15px;
-  --overview-pad-block: clamp(14px, 3.2vh, 32px);
-  --overview-pad-inline: clamp(17px, 3vw, 40px);
-  --overview-title-size: clamp(24px, 3.45vw, 45px);
-  --overview-copy-gap: 8px;
-  --overview-action-gap: 16px;
-  --ok: #aec88e;
-  --warn: #e5b26e;
+  --ok: #9dd8bf;
+  --warn: #efbc88;
   --danger: #f3a49b;
   --danger-hi: #ffc0b8;
   --scrim: #0008;
-  --shadow-2: 0 18px 48px #0005;
+  --shadow-2: 0 18px 76px #0006, 0 4px 12px #0002;
   --scrollbar-thumb: #4b4b4b;
   --scrollbar-thumb-hover: #676767;
   --scrollbar-track: transparent;
@@ -60,20 +58,20 @@
   --font-ui: var(--console-ui-font, var(--font-ui-default));
   --font-ui-display: var(--console-ui-font, "Segoe UI Variable Display", var(--font-ui-default));
   --font-mono: var(--console-mono-font, var(--font-mono-default));
+  --font-editorial: var(--console-ui-font, "Segoe UI Variable Display", "PingFang SC", var(--font-ui-default));
   --font-num: var(--font-mono);
   --fs-xxs: 10px;
-  --fs-xs: 11px;
-  --fs-sm: 12px;
-  --fs-md: 13px;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
   --fs-lg: 16px;
   --fs-body2: var(--fs-sm);
   --fs-caption: var(--fs-sm);
   --fs-meta2: var(--fs-xs);
-  /* Short corner scale: rectangular controls, no pill-shaped action buttons. */
-  --radius-xs: 3px;
-  --radius-sm: 4px;
-  --radius-md: 5px;
-  --radius-lg: 6px;
+  --radius-xs: 4px;
+  --radius-sm: 7px;
+  --radius-md: 10px;
+  --radius-lg: 13px;
   --radius-pill: 999px;
   --r-xs: var(--radius-xs);
   --r-sm: var(--radius-sm);
@@ -98,13 +96,13 @@
   --sp-5: var(--space-5);
   --sp-6: var(--space-6);
   --dur-instant: 50ms;
-  --dur-fast: 90ms;
-  --dur-base: 135ms;
+  --dur-fast: 130ms;
+  --dur-base: 205ms;
   --travel-press: 1px;
   --travel-reveal: 3px;
   --dur-disclosure: var(--dur-fast);
   --dur-layout: 220ms;
-  --ease-out: cubic-bezier(.22, 1, .36, 1);
+  --ease-out: cubic-bezier(.19, 1, .27, 1);
   --ease-in-out: cubic-bezier(.4,0,.2,1);
   --ease-standard: ease;
   --e-standard: var(--ease-standard);
@@ -129,48 +127,57 @@
   --gl-bed-edge: var(--border);
   --gl-panel-edge: var(--border);
   --gl-panel-inner: var(--bg-1);
+  --cast: 0 2px 3px #0000000d;
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg-0: #fcfcfc;
-  --bg-1: #f4f4f4;
-  --bg-2: #ffffff;
-  --bg-3: #eaeaea;
+  --bg-0: #f8f8f8;
+  --bg-1: #ffffff;
+  --bg-2: #f0f0f0;
+  --bg-3: #e8e8e8;
   --bg-sunken: #ededed;
-  --bg-hover: #ededed;
-  --bg-active: #e7e7e7;
-  --fg-0: #202020;
-  --fg-1: #3d3d3d;
-  --fg-2: #585858;
-  --fg-3: #696969;
-  --fg-inverse: #fcfcfc;
+  --bg-hover: #efefef;
+  --bg-active: #e6e6e6;
+  --fg-0: #232323;
+  --fg-1: #414141;
+  --fg-2: #5f5f5f;
+  --fg-3: #666666;
+  --fg-inverse: #ffffff;
   --border: #dedede;
-  --border-soft: #e8e8e8;
-  --border-strong: #c4c4c4;
-  --accent-default: #292929;
-  --accent-default-hi: #111111;
+  --border-soft: #e7e7e7;
+  --border-strong: #c8c8c8;
+  --accent-default: #3f3f3f;
+  --accent-default-hi: #252525;
   --accent-fg: #fff;
-  --selection: #ededed;
-  --workbench-chrome: #f5f5f5;
-  --workbench-surface: #fff;
-  --workbench-well: #f4f4f4;
+  --selection: #e8e8e8;
+  --workbench-chrome: #f8f8f8;
+  --workbench-surface: var(--bg-1);
+  --workbench-well: var(--bg-2);
+  --paper-nav: #f1f1f1;
+  --paper-ink: #232323;
+  --paper-ink-fg: #fafafa;
+  --paper-subtle: #ebebeb;
+  --paper-action: #232323;
+  --paper-action-fg: #ffffff;
   --workbench-elevation: 0 2px 9px #0000000b;
-  --ok: #496536;
-  --warn: #885719;
+  --ok: #19724e;
+  --warn: #925019;
   --danger: #a3342b;
   --danger-hi: #81251f;
   --scrim: #17171766;
-  --shadow-2: 0 18px 48px #00000024;
+  --shadow-2: 0 18px 66px #00000025, 0 4px 12px #0000000c;
   --scrollbar-thumb: #c7c7c7;
   --scrollbar-thumb-hover: #ababab;
+  --cast: 0 1px 2px #00000009;
 }
 
 :root[data-contrast="high"] {
   --fg-2: var(--fg-1);
   --fg-3: var(--fg-1);
-  --border: var(--border-strong);
-  --border-soft: var(--border-strong);
+  --border: color-mix(in srgb, var(--fg-0) 52%, var(--bg-1));
+  --border-soft: color-mix(in srgb, var(--fg-0) 42%, var(--bg-1));
+  --border-strong: color-mix(in srgb, var(--fg-0) 63%, var(--bg-1));
 }
 
 :root[data-motion="reduced"] {
@@ -213,17 +220,6 @@
   :is(.spinner, .progress--indeterminate .progress__fill) { animation: none; }
 }
 
-@media (max-height: 700px) {
-  :root {
-    --overview-min-height: 101px;
-    --overview-pad-block: 13px;
-    --overview-copy-gap: 4px;
-    --overview-action-gap: 7px;
-  }
-}
-@media (max-width: 685px) {
-  :root {
-    --overview-min-height: 116px;
-    --overview-radius: 11px;
-  }
+@media (forced-colors: active) {
+  .native-nav__item[aria-current="page"], .prow.is-selected { outline: 1px solid Highlight; outline-offset: -1px; }
 }

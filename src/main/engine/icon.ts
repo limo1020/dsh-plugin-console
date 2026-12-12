@@ -16,6 +16,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, isAbsolute, join, relative, resolve } from 'node:path'
 
 import type { PluginIconResult } from '../../shared/types'
+import { asObject, asText, repoText, shortMsg } from './asset-metadata'
 import { getProfileDir } from './env'
 import * as net from './net'
 
@@ -137,15 +138,6 @@ function remember(key: string, value: PluginIconResult): void {
  * 小工具
  * ------------------------------------------------------------------ */
 
-/** 永不抛的中文错误短句 */
-function shortMsg(e: unknown): string {
-  let s: string
-  if (e instanceof Error) s = e.message || e.name
-  else s = String(e)
-  s = s.replace(/\s+/g, ' ').trim()
-  return s.length > 160 ? `${s.slice(0, 160)}…` : s || '未知原因'
-}
-
 function kb(bytes: number): string {
   return (bytes / 1024).toFixed(1)
 }
@@ -156,22 +148,6 @@ function fail(name: string, error: string): PluginIconResult {
 
 function hit(name: string, dataUrl: string, source: string): PluginIconResult {
   return { ok: true, name, dataUrl, source, error: null }
-}
-
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return !!v && typeof v === 'object' && !Array.isArray(v)
-}
-
-function asObject(v: unknown): Record<string, unknown> | null {
-  return isPlainObject(v) ? v : null
-}
-
-function asText(v: unknown): string | null {
-  if (typeof v === 'string') {
-    const t = v.trim()
-    return t || null
-  }
-  return null
 }
 
 /** 字段值可能是字符串，也可能是 { path: '...' } 这种对象 */
@@ -408,14 +384,6 @@ function parseGithubRef(raw: string | null | undefined): GithubRef | null {
   const m = /github\.com[:/]+([^/\s#?]+)\/([^/\s#?]+)/i.exec(s)
   if (!m) return null
   return cleanRef(m[1]!, m[2]!)
-}
-
-function repoText(v: unknown): string | null {
-  const direct = asText(v)
-  if (direct) return direct
-  const o = asObject(v)
-  if (o) return asText(o.url) ?? asText(o.web)
-  return null
 }
 
 interface RemoteProbe {

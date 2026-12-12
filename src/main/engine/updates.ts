@@ -50,254 +50,67 @@ function sourceKindOf(rec: PluginRecord): SourceKind {
   return rec.sourceKind ?? classifySpec(rec.spec)
 }
 
-interface CheckOutcome {
-  record: PluginRecord
-  result: 'ok' | 'error' | 'skipped'
+type Verdict = NonNullable<PluginRecord['updateCheckResult']>
+type CheckedPlugin = PluginRecord & { updateCheckResult: Verdict }
+type TagRequests = Map<string, ReturnType<typeof latestGitTag>>
+
+/** 每次都构造完整结果。上轮的远端坐标、版本和错误不能泄漏到本轮。 */
+function checked(
+  rec: PluginRecord, result: Verdict, updateKind: UpdateKind,
+  { latestVersion = null, updateError = null, remoteSpec = null }:
+    Partial<Pick<PluginRecord, 'latestVersion' | 'updateError' | 'remoteSpec'>> = {}
+): CheckedPlugin {
+  const updateAvailable = result === 'ok' && !!latestVersion &&
+    (!rec.version || compareVersions(latestVersion, rec.version) > 0)
+  return {
+    ...rec, latestVersion, remoteSpec, updateError, updateKind, updateAvailable,
+    checkedAt: Date.now(), updateCheckResult: result
+  }
 }
 
-/** 覆盖字段并返回新记录（不改原对象） */
-function patchRecord(rec: PluginRecord, patch: Partial<PluginRecord>): PluginRecord {
-  return { ...rec, ...patch, checkedAt: Date.now() }
-}
-
-/* ------------------------------------------------------------------ *
- * 单包判定
- * ------------------------------------------------------------------ */
-
-async function checkOne(rec: PluginRecord): Promise<CheckOutcome> {
-  const name = rec.name
+async function checkOne(rec: PluginRecord, tags: TagRequests): Promise<CheckedPlugin> {
+  if (rec.name.startsWith(BUILTIN_PREFIX) && !rec.installed) return checked(rec, 'skipped', 'none')
   const kind = sourceKindOf(rec)
-
-  /* --- 官方内置且没装（随 runtime 走，不用查） --- */
-  if (name.startsWith(BUILTIN_PREFIX) && rec.installed === false) {
-    return {
-      result: 'skipped',
-      record: patchRecord(rec, {
-        latestVersion: null,
-        updateAvailable: false,
-        updateKind: 'none',
-        updateError: null
-      })
-    }
-  }
-
   switch (kind) {
-    /* ---------------- npm：查 registry 比版本 ---------------- */
     case 'npm': {
-      const pack = await registryPackument(name)
-
-      if (pack.notFound) {
-        return {
-          result: 'error',
-          record: patchRecord(rec, {
-            latestVersion: null,
-            updateAvailable: false,
-            updateKind: 'npm',
-            updateError: pack.error ?? 'npm registry 上没有这个包'
-          })
-        }
+      const pack = await registryPackument(rec.name)
+      if (pack.notFound || pack.error || !pack.latest) {
+        const fallback = pack.notFound ? 'npm registry 上没有这个包' : '拿不到 npm registry 上的 latest 版本'
+        return checked(rec, 'error', 'npm', { updateError: pack.error ?? fallback })
       }
-      if (pack.error || !pack.latest) {
-        return {
-          result: 'error',
-          record: patchRecord(rec, {
-            latestVersion: null,
-            updateAvailable: false,
-            updateKind: 'npm',
-            updateError: pack.error ?? '拿不到 npm registry 上的 latest 版本'
-          })
-        }
-      }
-
-      const latest = pack.latest
-      const installed = rec.version
-      if (!installed) {
-        return {
-          result: 'error',
-          record: patchRecord(rec, {
-            latestVersion: latest,
-            updateAvailable: false,
-            updateKind: 'npm',
-            updateError: 'node_modules 里没有这个包，需要重新安装'
-          })
-        }
-      }
-
-      const cmp = compareVersions(latest, installed)
-      return {
-        result: 'ok',
-        record: patchRecord(rec, {
-          latestVersion: latest,
-          updateAvailable: cmp > 0,
-          updateKind: 'npm',
-          updateError: null
-        })
-      }
+      if (!rec.version) return checked(rec, 'error', 'npm', {
+        latestVersion: pack.latest, updateError: 'node_modules 里没有这个包，需要重新安装'
+      })
+      return checked(rec, 'ok', 'npm', { latestVersion: pack.latest })
     }
-
-    /* ---------------- git：钉了 commit 就不动，否则按远端 tag 比 ---------------- */
-    /*
-     * 以前这里无论什么 git 来源都回 updateAvailable=false（只有钉死 commit 时多一句说明）。
-     * 结果是从 GitHub 装的插件装完就永远显示「—」，用户明明是从 GitHub 装的却再也收不到新版提示；
-     * 而「本地 tarball 更新成 GitHub 标签」之后也会落到这个分支，不修就等于把问题挪了个位置。
-     *
-     * 现在：spec 钉了 40 位 commit → 不动；否则问远端最大正式 tag，比出有无新版。
-     */
-    case 'git': {
-      const specText = rec.spec ?? ''
-      if (SHA40.test(specText)) {
-        return {
-          result: 'skipped',
-          record: patchRecord(rec, {
-            latestVersion: null,
-            updateAvailable: false,
-            updateKind: 'git',
-            remoteSpec: null,
-            updateError: '已锁定 commit，不自动更新'
-          })
-        }
-      }
-
-      const url = rec.remoteGitUrl ?? gitUrlFromSpec(specText)
-      if (!url) {
-        return {
-          result: 'skipped',
-          record: patchRecord(rec, {
-            latestVersion: null,
-            updateAvailable: false,
-            updateKind: 'git',
-            remoteSpec: null,
-            updateError: '这个 git 来源看不出仓库地址，没法查远端版本'
-          })
-        }
-      }
-
-      const ask = await latestGitTag(url)
-      if (!ask.ok) {
-        return {
-          result: 'error',
-          record: patchRecord(rec, {
-            latestVersion: null,
-            updateAvailable: false,
-            updateKind: 'git',
-            remoteSpec: null,
-            updateError: ask.error
-          })
-        }
-      }
-
-      const latestGit = ask.latest.version
-      const installedGit = rec.version
-      return {
-        result: 'ok',
-        record: patchRecord(rec, {
-          latestVersion: latestGit,
-          updateAvailable: installedGit ? compareVersions(latestGit, installedGit) > 0 : true,
-          updateKind: 'git',
-          remoteSpec: ask.latest.spec,
-          updateError: null
-        })
-      }
-    }
-
-    /* ---------------- 远程 tarball：没版本概念 ---------------- */
-    case 'tarball':
-      return {
-        result: 'skipped',
-        record: patchRecord(rec, {
-          latestVersion: null,
-          updateAvailable: false,
-          updateKind: 'none',
-          updateError: '远程 tarball，无法比较版本'
-        })
-      }
-
-    /* ---------------- file：本地 tarball —— 能追到远程就给更新 ---------------- */
-    /*
-     * 这是用户实测踩到的那一类：从 GitHub 装的插件，profile 里落的却是
-     * `file:C:/…/pkgs/<sha>/x-1.6.69.tgz`。原来这里一律 updateAvailable=false，
-     * 界面上既没按钮也没解释，用户只能看着一个 `FILE` 徽章发愣。
-     *
-     * 现在：包自己的 package.json 里若声明了远程出处（dsh.install.git / repository /
-     * GitHub 首页），就顺着它问远端最新 tag —— 查得到就有更新按钮，查不到也把原因说出来。
-     *
-     * link / workspace 不走这条路：那两个是用户自己的源码目录，本地就是最新，
-     * 拿远端 tag 去标「可更新」会把正在开发的东西指回旧发布版。
-     */
+    case 'git':
     case 'file': {
-      const remote = rec.remoteGitUrl
-      if (!remote || !rec.installed) {
-        return {
-          result: 'skipped',
-          record: patchRecord(rec, {
-            latestVersion: null,
-            updateAvailable: false,
-            updateKind: 'none' as UpdateKind,
-            remoteSpec: null,
-            updateError: null
-          })
-        }
+      // 从本地 tarball 追溯仓库只用已安装包的声明，不把本地路径当作远端坐标。
+      if (kind === 'file' && (!rec.installed || !rec.remoteGitUrl)) return checked(rec, 'skipped', 'none')
+      if (kind === 'git' && SHA40.test(rec.spec ?? '')) {
+        return checked(rec, 'skipped', 'git', { updateError: '已锁定 commit，不自动更新' })
       }
+      const url = rec.remoteGitUrl ?? gitUrlFromSpec(rec.spec)
+      if (!url) return checked(rec, 'skipped', 'git', { updateError: '这个 git 来源看不出仓库地址，没法查远端版本' })
 
-      const ask = await latestGitTag(remote)
-      if (!ask.ok) {
-        return {
-          result: 'error',
-          record: patchRecord(rec, {
-            latestVersion: null,
-            updateAvailable: false,
-            updateKind: 'git',
-            remoteSpec: null,
-            updateError: ask.error
-          })
-        }
+      // 同仓库只查一次标签；仍按各自的已装版本单独判定。下一轮重新查询。
+      let request = tags.get(url)
+      if (!request) {
+        request = latestGitTag(url)
+        tags.set(url, request)
       }
-
-      const latest = ask.latest.version
-      const installed = rec.version
-      return {
-        result: 'ok',
-        record: patchRecord(rec, {
-          latestVersion: latest,
-          updateAvailable: installed ? compareVersions(latest, installed) > 0 : true,
-          updateKind: 'git',
-          remoteSpec: ask.latest.spec,
-          updateError: null
-        })
-      }
+      const response = await request
+      if (!response.ok) return checked(rec, 'error', 'git', { updateError: response.error })
+      return checked(rec, 'ok', 'git', { latestVersion: response.latest.version, remoteSpec: response.latest.spec })
     }
-
-    /* ---------------- link：重新 link 一下就行 ---------------- */
+    case 'tarball':
+      return checked(rec, 'skipped', 'none', { updateError: '远程 tarball，无法比较版本' })
     case 'link':
-      return {
-        result: 'skipped',
-        record: patchRecord(rec, {
-          latestVersion: null,
-          updateAvailable: false,
-          updateKind: 'relink',
-          updateError: null
-        })
-      }
-
-    /* ---------------- workspace / unknown：不管 ---------------- */
-    case 'workspace':
-    case 'unknown':
+      return checked(rec, 'skipped', 'relink')
     default:
-      return {
-        result: 'skipped',
-        record: patchRecord(rec, {
-          latestVersion: null,
-          updateAvailable: false,
-          updateKind: 'none' as UpdateKind,
-          updateError: null
-        })
-      }
+      return checked(rec, 'skipped', 'none')
   }
 }
-
-/* ------------------------------------------------------------------ *
- * 主入口
- * ------------------------------------------------------------------ */
 
 /**
  * 检查更新。返回 `{ [包名]: 更新后的完整 PluginRecord }`，只含本次真正检查过的包。
@@ -313,25 +126,23 @@ export async function checkUpdates(
   const out: Record<string, PluginRecord> = {}
   const started = Date.now()
 
-  let all: PluginRecord[] = []
+  const wanted = names?.length ? new Set(names.filter((name) => typeof name === 'string' && name)) : undefined
+  let targets: readonly PluginRecord[]
   try {
-    const listed = inventorySnapshot ?? await listPlugins(profile)
-    if (Array.isArray(listed)) all = listed.slice()
+    targets = inventorySnapshot
+      ? (wanted ? inventorySnapshot.filter((r) => wanted.has(r.name)) : inventorySnapshot)
+      : await listPlugins(profile, { onlyNames: wanted })
   } catch (e) {
     console.warn('[updates] listPlugins 失败：', errText(e))
     activity('updates', 'error', `无法读取 ${profile} 的插件清单`, { detail: errText(e), runId })
     return out
   }
 
-  const wanted =
-    names && names.length > 0 ? new Set(names.filter((n): n is string => typeof n === 'string' && n.length > 0)) : null
-  const targets = wanted ? all.filter((r) => r && typeof r.name === 'string' && wanted.has(r.name)) : all
-
   const total = targets.length
   activity('updates', 'info', `检查更新 · ${profile} · ${total} 个插件`, { runId })
   if (total === 0) return out
 
-  const emit = (name: string, result: 'ok' | 'error' | 'skipped', doneCount: number): void => {
+  const emit = (name: string, result: Verdict, doneCount: number): void => {
     if (!onProgress) return
     try {
       onProgress({ profile, done: doneCount, total, name, result })
@@ -340,6 +151,7 @@ export async function checkUpdates(
     }
   }
 
+  const tags: TagRequests = new Map()
   let cursor = 0
   let done = 0
   let failed = 0
@@ -352,36 +164,30 @@ export async function checkUpdates(
       if (idx >= total) return
       const rec = targets[idx]!
       const startedItem = Date.now()
-      let outcome: CheckOutcome
+      let record: CheckedPlugin
       try {
-        outcome = await checkOne(rec)
+        record = await checkOne(rec, tags)
       } catch (e) {
-        outcome = {
-          result: 'error',
-          record: patchRecord(rec, {
-            latestVersion: null,
-            updateAvailable: false,
-            updateError: `检查失败：${errText(e)}`
-          })
-        }
+        record = checked(rec, 'error', 'none', { updateError: `检查失败：${errText(e)}` })
       }
-      out[rec.name] = { ...outcome.record, updateCheckResult: outcome.result }
-      failed += Number(outcome.result === 'error')
-      skipped += Number(outcome.result === 'skipped')
-      available += Number(outcome.record.updateAvailable === true)
-      const label = outcome.result === 'error' ? '检查失败' :
-        outcome.result === 'skipped' ? '已跳过' : outcome.record.updateAvailable ? '可更新' : '已检查'
-      activity('updates', outcome.result === 'error' ? 'error' : 'info', `${rec.name} · ${label}`, {
+      out[rec.name] = record
+      const result = record.updateCheckResult
+      failed += Number(result === 'error')
+      skipped += Number(result === 'skipped')
+      available += Number(record.updateAvailable === true)
+      const label = result === 'error' ? '检查失败' :
+        result === 'skipped' ? '已跳过' : record.updateAvailable ? '可更新' : '已检查'
+      activity('updates', result === 'error' ? 'error' : 'info', `${rec.name} · ${label}`, {
         runId,
         detail: [
           `来源 ${sourceKindOf(rec)} · ${Date.now() - startedItem} ms`,
-          `已装 ${rec.version ?? '—'} · 远端 ${outcome.record.latestVersion ?? '—'}`,
-          outcome.record.updateError ?? (outcome.result === 'skipped' ? `跳过 ${sourceKindOf(rec)} 来源的版本比较` : ''),
-          outcome.record.remoteSpec ?? ''
+          `已装 ${rec.version ?? '—'} · 远端 ${record.latestVersion ?? '—'}`,
+          record.updateError ?? (result === 'skipped' ? `跳过 ${sourceKindOf(rec)} 来源的版本比较` : ''),
+          record.remoteSpec ?? ''
         ].filter(Boolean).join('\n')
       })
       done++
-      emit(rec.name, outcome.result, done)
+      emit(rec.name, result, done)
     }
   }
 

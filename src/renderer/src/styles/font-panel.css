@@ -8,51 +8,37 @@
 }
 
 .fp__meta { font-size: var(--fs-caption); padding-bottom: 3px; }
-.fp__tabs { margin: 14px 0 23px; border-bottom: 1px solid var(--border); }
+.fp__tabs { margin: 21px 0 19px; }
 .fp__section { display: grid; gap: var(--sp-4); }
 .fp__editor {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(240px, 0.62fr);
-  gap: clamp(20px, 4cqi, 48px);
+  grid-template-columns: minmax(0, .8fr) minmax(315px, 1.2fr);
+  gap: clamp(18px, 2cqi, 32px);
   align-items: start;
 }
-
-.fp__controls, .fp__samples { min-width: 0; }
-.fp__editor h2 { margin: 0 0 10px; font-size: var(--fs-caption); }
-.fp__row {
-  display: grid;
-  align-content: center;
-  gap: 7px;
-  min-height: 100px;
-  padding: 10px 0;
-  border-top: 1px solid var(--border-soft);
-}
-.fp__row-heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 4px 12px;
-  font-weight: 600;
-}
+.fp__controls, .fp__samples { min-width: 0; padding-block: 8px; }
+.fp__editor h2 { margin: 0 0 13px; font: 650 20px/1.4 var(--font-editorial); color: var(--fg-0); }
+.fp__row { display: grid; align-content: center; gap: 10px; min-height: 116px; padding: 10px 0; }
+.fp__row + .fp__row { border-top: 1px solid var(--border-soft); }
+.fp__row-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; font-weight: 600; }
 .fp__hint { color: var(--fg-2); font-size: var(--fs-caption); font-weight: 400; }
-.fp__samples .fp__sample:nth-child(2) { border-radius: var(--r-md) var(--r-md) 0 0; }
-.fp__samples .fp__sample:last-child { border-radius: 0 0 var(--r-md) var(--r-md); border-bottom: 1px solid var(--border); }
+.fp__samples { display: grid; gap: 0; grid-template-columns: minmax(0,1fr); }
 .fp__sample {
-  display: grid;
-  align-content: center;
-  gap: 4px;
-  padding: 9px 14px;
-  min-height: 100px;
-  border: 1px solid var(--border);
-  border-bottom: 0;
+  display: grid; grid-template-columns: minmax(0,1fr) minmax(0,max-content);
+  align-content: center; gap: 10px; padding: 19px 24px;
   background: var(--bg-1);
 }
-.fp__sample-label { color: var(--fg-2); font-size: var(--fs-caption); }
-.fp__sample-text { font-size: 20px; line-height: 1.4; font-weight: 400; overflow-wrap: anywhere; }
-.fp__sample-text span { font-size: 13px; line-height: 1.35; font-weight: 400; }
-.fp__sample pre { margin: 0; font-size: 15px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
-.fp__sample-family { color: var(--fg-2); font-size: var(--fs-caption); }
+.fp__sample-label, .fp__sample-family { font-size: 12px; color: var(--fg-2); }
+.fp__sample-label { grid-area: 1/1; }
+.fp__sample-family { grid-area: 1/2; max-width: 26cqi; }
+.fp__sample-text, .fp__sample pre { grid-row: 2; grid-column: 1 / -1; overflow-wrap: anywhere; }
+.fp__sample-text { display: grid; gap: 10px; font-size: clamp(25px,3.1cqi,54px); line-height: 1.35; font-weight: 500; }
+.fp__sample-text span { margin-left: .16em; font-weight: 700; opacity: .72; }
+.fp__sample-text small { font-size: 14px; line-height: 1.45; font-weight: 400; }
+.fp__sample pre { margin: 0; font-size: 15px; line-height: 1.55; white-space: pre-wrap; }
+.fp__sample[data-role="text"] { color: var(--accent); border-radius: var(--radius-lg) var(--radius-lg) 0 0; background: var(--accent-soft); padding-block: 20px 23px; }
+.fp__sample[data-role="terminal"] { border-radius: 0 0 var(--radius-lg) var(--radius-lg); color: var(--paper-ink-fg); background: var(--paper-ink); }
+.fp__sample[data-role="terminal"] :is(.fp__sample-label,.fp__sample-family) { color: color-mix(in srgb, var(--paper-ink-fg) 75%, transparent); }
 .fp__actions { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
 .fp__patch, .fp__note { color: var(--fg-2); font-size: var(--fs-caption); overflow-wrap: anywhere; }
 .fp__patch summary { cursor: pointer; width: fit-content; }
@@ -64,8 +50,8 @@
 .fpick { position: relative; min-width: 0; }
 .fpick__trigger {
   width: 100%;
-  min-height: 34px;
-  padding: 6px 10px;
+  min-height: 42px;
+  padding: 6px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -122,7 +108,7 @@
 }
 .fpick__item:hover, .fpick__item[aria-pressed="true"] { background: var(--bg-hover); }
 
-@container (max-width: 545px) {
+@container (max-width: 730px) {
   .fp__editor { grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); }
   .fp__row { min-height: 78px; }
 }

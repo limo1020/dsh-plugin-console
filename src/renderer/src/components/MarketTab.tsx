@@ -10,7 +10,7 @@ import { useConsole } from '../lib/store'
 import { installedMarketView, marketSpecOf } from '../lib/marketSpec'
 import { favoriteKey, localPreferencesStorage, readFavorites, saveFavorites } from '../lib/plugin-view-preferences'
 import { EmptyState } from './EmptyState'
-import { PluginIcon, monogramOf } from './PluginIcon'
+import { PluginIcon, IconPlaceholder } from './PluginIcon'
 import PluginGallery from './PluginGallery'
 import VersionPicker from './VersionPicker'
 import '../styles/market.css'
@@ -134,7 +134,7 @@ function MktIcon({
     return <PluginIcon profile={profile} name={installedName} size={size} radius={Math.round(size / 4)} className="mkt__icon" />
   }
 
-  return <Monogram pkg={pkg} size={size} />
+  return <IconPlaceholder className="mkt__icon" name={pkg} size={size} />
 }
 
 /**
@@ -267,18 +267,6 @@ function probeAvatar(login: string, signal: AbortSignal, urgent: boolean) {
   }, signal, urgent)
 }
 
-function Monogram({ pkg, size }: { pkg: string; size: number }) {
-  return (
-    <span
-      className="mkt__icon mkt__icon--mono"
-      style={{ width: size, height: size, fontSize: Math.max(11, Math.round(size * 0.42)) }}
-      aria-hidden="true"
-    >
-      {monogramOf(pkg)}
-    </span>
-  )
-}
-
 /** 声明地址挂了、或者热更新换了条目，都从「没图」重新开始 */
 type IconKind = 'declared' | 'probed' | 'avatar'
 function useEntryIcon(entry: MarketEntry, enabled = true, urgent = true): { src: string | null; kind: IconKind | null; onFailed: () => void } {
@@ -344,7 +332,7 @@ function CardIcon({ entry, size }: { entry: MarketEntry; size: number }) {
 
   return (
     <span ref={ref} className="mkt__icon-slot">
-      <Monogram pkg={pkg} size={size} />
+      <IconPlaceholder className="mkt__icon" name={pkg} size={size} />
       {src ? <img key={src} className="mkt__icon mkt__icon--img" src={src} width={size} height={size}
         alt="" draggable={false} loading="lazy" decoding="async" referrerPolicy="no-referrer"
         onLoad={(event) => { event.currentTarget.dataset.loaded = 'true' }} onError={onFailed} /> : null}
@@ -683,13 +671,11 @@ export function MarketTab({ profile, embedded = false }: MarketTabProps) {
   const openInstalled = open ? installedOf(open) : undefined
   const openCurrent = openInstalled?.version ?? undefined
 
+  const spotlight = !query.trim() && category === 'all' && !favoritesOnly && !installedOnly ? featured : null
   return (
     <div className={`install__pane mkt${embedded ? ' mkt--embedded' : ''}`} data-catalog-state={partial ? 'preview' : 'complete'}>
       <header className="mkt__heading">
-        <div>
-          <Heading>插件市场</Heading>
-          <p>发现可加入当前配置的插件</p>
-        </div>
+        <Heading>插件市场</Heading>
         <div className="mkt__search">
           <Search className="mkt__search-icon" aria-hidden="true" size={16} />
           <input
@@ -697,7 +683,7 @@ export function MarketTab({ profile, embedded = false }: MarketTabProps) {
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索插件"
+            placeholder="搜索市场中的插件"
             spellCheck={false}
             aria-label="在插件目录里搜索"
           />
@@ -708,52 +694,27 @@ export function MarketTab({ profile, embedded = false }: MarketTabProps) {
           ) : null}
         </div>
       </header>
+      <section className="mkt__feature" aria-labelledby={`${titleId}-feature`}>
+        <div className="mkt__feature-copy">
+          <SectionHeading id={`${titleId}-feature`}>
+            {spotlight ? '命令面板' : installedOnly ? '当前配置已安装' : favoritesOnly ? '我的收藏' :
+              query.trim() || category !== 'all' ? '筛选结果' : '探索社区插件'}
+          </SectionHeading>
+          {spotlight ? <button type="button" className="btn mkt__feature-link" aria-haspopup="dialog"
+            title={`精选插件 · ${spotlight.name}，把常用命令放在一个入口`}
+            onClick={(event) => openDetail(spotlight, event.currentTarget)}>
+            查看精选插件 <ArrowRight size={14} aria-hidden="true" />
+          </button> : <p>{partial ? '本地预览' : '可浏览'} · {filtered.length} 个插件</p>}
+        </div>
+      </section>
 
-      {featured && !query.trim() && category === 'all' && !favoritesOnly && !installedOnly ? (
-        <section className="mkt__feature" aria-labelledby={`${titleId}-feature`}>
-          <div className="mkt__feature-copy">
-            <p className="mkt__feature-kicker">目录精选 / <span className="mono">{featured.name}</span></p>
-            <SectionHeading id={`${titleId}-feature`}>命令面板</SectionHeading>
-            <p>把常用命令放在一个入口。</p>
-            <button type="button" className="btn mkt__feature-link" aria-haspopup="dialog"
-              onClick={(event) => openDetail(featured, event.currentTarget)}>
-              查看插件 <ArrowRight size={14} aria-hidden="true" />
-            </button>
-          </div>
-          <svg className="mkt__feature-art" viewBox="0 0 330 190" aria-hidden="true" focusable="false">
-            <g transform="translate(37 12) rotate(-6 130 79)">
-              <rect className="mkt__feature-depth" x="10" y="14" width="257" height="153" rx="16" />
-              <rect className="mkt__feature-frame" x="0.5" y="0.5" width="256" height="153" rx="16" />
-              <rect className="mkt__feature-inset" x="13" y="14" width="231" height="31" rx="7" />
-              <g className="mkt__feature-graphic-line" fill="none">
-                <circle cx="28" cy="29" r="4.5" />
-                <path d="m31 32 4 4M46 29h81" />
-              </g>
-              <rect className="mkt__feature-selection" x="13" y="55" width="231" height="31" rx="6" />
-              <rect className="mkt__feature-key" x="191" y="61" width="44" height="19" rx="4" />
-              <path className="mkt__feature-graphic-line" d="M204 71h16m-5-4 5 4-5 4" fill="none" />
-              <g className="mkt__feature-graphic-line" fill="none">
-                <path d="M46 71h78M19 97h220M19 124h220M46 111h106M46 137h73" />
-                <rect x="22" y="66" width="9" height="9" rx="1.5" />
-                <rect x="22" y="106" width="9" height="9" rx="1.5" />
-                <rect x="22" y="132" width="9" height="9" rx="1.5" />
-              </g>
-            </g>
-          </svg>
-        </section>
-      ) : null}
-
-      <div className="mkt__collection-title">
-        <SectionHeading>{installedOnly ? '当前配置已安装' : query.trim() || category !== 'all' || favoritesOnly ? '筛选结果' : '所有插件'}</SectionHeading>
+      <div className="mkt__bar">
         <div className="mkt__sorts mkt__scope" role="group" aria-label="安装状态筛选">
           <button type="button" className={`btn btn--sm ${installedOnly ? 'btn--ghost' : 'btn--primary'}`} aria-pressed={!installedOnly} onClick={() => setScope('all')}>全部插件</button>
           <button type="button" className={`btn btn--sm ${installedOnly ? 'btn--primary' : 'btn--ghost'}`} aria-pressed={installedOnly} onClick={() => setScope('installed')}>
             已安装{profile && !inventoryUnavailable ? <span className="mkt__scope-count mono">{installedCount}</span> : null}
           </button>
         </div>
-      </div>
-      <div className="mkt__bar">
-
         <label className="mkt__select">
           <span className="mkt__select-label">分类</span>
           <select className="select" value={category} onChange={(e) => setCategory(e.target.value)} aria-label="按分类筛选">
@@ -798,27 +759,30 @@ export function MarketTab({ profile, embedded = false }: MarketTabProps) {
         </button>
       </div>
 
-      <p className="mkt__status">
-        <span>{partial ? `本地预览 ${filtered.length} 条 · 完整目录 ${total} 条` :
-          `共 ${total} 条${filtered.length === total ? '' : `，筛出 ${filtered.length} 条`}`}</span>
-        <span className="mkt__dot" aria-hidden="true">·</span>
-        <span>目录日期 {list.updated || '未知'}</span>
-        <span className="mkt__dot" aria-hidden="true">·</span>
-        <span>{list.source === 'bundled' ? '内置目录' :
-          `${list.source === 'origin' ? '官网' : 'npm'} · ${agoText(list.fetchedAt)}同步`}</span>
-      </p>
-
-      {!profile ? <p className="mkt__status mkt__profile-state">当前没有可用的配置。可以浏览市场；安装前请先选择配置。</p> : (
-        <p className="mkt__status mkt__profile-state">
-          <span>当前配置 <strong className="mono">{profile}</strong></span>
-          {inventoryIssue ? (
-            <><span role="status">安装状态暂不可验证</span><button type="button" className="btn btn--sm btn--ghost"
-              disabled={state.pluginsLoading} onClick={() => void actions.loadPlugins(profile)}>重试</button></>
-          ) : inventoryPending ? <span role="status">正在核对安装状态…</span> : installedOnly ? (
-            <span>仅显示{partial ? '预览' : '市场目录'}中匹配的已安装插件</span>
-          ) : null}
+      <div className="mkt__context">
+        <p className="mkt__status">
+          <span>{partial ? `本地预览 ${filtered.length} 条 · 完整目录 ${total} 条` :
+            `共 ${total} 条${filtered.length === total ? '' : `，筛出 ${filtered.length} 条`}`}</span>
+          <span className="mkt__dot" aria-hidden="true">·</span>
+          <span>目录日期 {list.updated || '未知'}</span>
+          <span className="mkt__dot" aria-hidden="true">·</span>
+          <span>{list.source === 'bundled' ? '内置目录' :
+            `${list.source === 'origin' ? '官网' : 'npm'} · ${agoText(list.fetchedAt)}同步`}</span>
         </p>
-      )}
+
+        {!profile ? <p className="mkt__status mkt__profile-state">当前没有可用的配置。可以浏览市场；安装前请先选择配置。</p> : (
+          <p className="mkt__status mkt__profile-state">
+            <span>当前配置 <strong className="mono">{profile}</strong></span>
+            {inventoryIssue ? (
+              <><span role="status">安装状态暂不可验证</span><button type="button" className="btn btn--sm btn--ghost"
+                disabled={state.pluginsLoading} onClick={() => void actions.loadPlugins(profile)}>重试</button></>
+            ) : inventoryPending ? <span role="status">正在核对安装状态…</span> : installedOnly ? (
+              <span>仅显示{partial ? '预览' : '市场目录'}中匹配的已安装插件</span>
+            ) : null}
+          </p>
+        )}
+
+      </div>
 
       {err ? (
         <div className="banner banner--warn" role="status">
@@ -861,10 +825,10 @@ export function MarketTab({ profile, embedded = false }: MarketTabProps) {
                       onClick={(e) => openDetail(entry, e.currentTarget)}
                     >
                       <span className="mkt__card-top">
-                        <CardIcon entry={entry} size={36} />
+                        <CardIcon entry={entry} size={42} />
                       </span>
                       <span className="mkt__card-name truncate">{entry.name}</span>
-                      <span className="mkt__card-version">
+                      <span className="mkt__card-version truncate">
                         <span>{entry.npm ? 'npm' : 'Git'}</span>{entry.version ? <span className="mono"> · {entry.version}</span> : null}
                       </span>
                       <span className="mkt__card-desc">{descOf(entry) || '目录里没给这条写描述，点开看仓库。'}</span>

@@ -155,6 +155,7 @@ export async function executeRollback(point: RollbackPoint, runtime: RestoreRunt
   const fail = (message: string, actual = before.target?.version ?? null, changed = false, bundlesChanged = false) =>
     ({ ok: false, changed, actual, bundlesChanged, message })
   if (!before.target || !matchesRollbackPoint(point, before.target) ||
+      before.dependencies[point.name] !== point.installedSpec ||
       before.bundles.indexOf(point.name) !== before.bundles.lastIndexOf(point.name) ||
       before.bundles.includes(point.name) !== before.target.inBundles) {
     return fail('此回退点已过期或插件状态已改变，未执行回退')
@@ -175,7 +176,7 @@ export async function executeRollback(point: RollbackPoint, runtime: RestoreRunt
   const versionChanged = actual !== before.target.version
   const bundlesChanged = !sameList(after.bundles, before.bundles)
   if (!run.ok || actual !== point.version || after.target?.spec !== point.version ||
-      !after.target.installed || after.target.disabledInPatch) {
+      after.dependencies[point.name] !== point.version || !after.target.installed || after.target.disabledInPatch) {
     return fail(run.detail || '未能核实目标版本和安装状态，请查看运行日志', actual, manifestChanged || versionChanged, bundlesChanged)
   }
 
@@ -186,6 +187,9 @@ export async function executeRollback(point: RollbackPoint, runtime: RestoreRunt
   }
   const verified = runtime.readState()
   const moved = !sameList(before.bundles, verified.bundles)
+  if (verified.dependencies[point.name] !== point.version) {
+    return fail('回退后的依赖声明未通过核对，请检查当前配置', actual, true, moved)
+  }
   if (!sameList(verified.bundles, restored)) {
     return fail('旧版本已安装，但加载顺序未通过核对，请查看运行日志', actual, true, moved)
   }

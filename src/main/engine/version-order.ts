@@ -3,8 +3,17 @@ function stripRange(v: string): string {
   return (v ?? '').trim().replace(/^[\s^~><=v]+/i, '').trim()
 }
 
+/** 整数段可超过 Number 的安全范围。去前导零后先比位数，再按字典序。 */
+function compareDigits(a: string, b: string): number {
+  if (a === b) return 0
+  if (a.startsWith('0')) a = a.replace(/^0+(?=\d)/, '')
+  if (b.startsWith('0')) b = b.replace(/^0+(?=\d)/, '')
+  if (a.length !== b.length) return a.length > b.length ? 1 : -1
+  return a === b ? 0 : a > b ? 1 : -1
+}
+
 interface ParsedVersion {
-  nums: number[]
+  nums: string[]
   /** prerelease 标识符（`1.2.3-beta.1` → ['beta','1']） */
   pre: string[]
   /** 是否真的解析出了数字段 */
@@ -19,21 +28,19 @@ function parseVersion(v: string): ParsedVersion {
   const core = (dash >= 0 ? s.slice(0, dash) : s).trim()
   const preStr = dash >= 0 ? s.slice(dash + 1).trim() : ''
 
-  const nums: number[] = []
+  const nums: string[] = []
   let numeric = false
   if (core) {
     for (const part of core.split('.')) {
       const m = /^\d+/.exec(part.trim())
       if (m) {
         numeric = true
-        nums.push(Number(m[0]))
+        nums.push(m[0])
       } else {
-        nums.push(0)
+        nums.push('0')
       }
     }
   }
-  if (nums.length === 0) nums.push(0, 0, 0)
-  while (nums.length < 3) nums.push(0)
 
   const pre = preStr ? preStr.split('.').filter((x) => x !== '') : []
   return { nums, pre, numeric }
@@ -57,9 +64,8 @@ export function compareVersions(a: string, b: string): number {
 
   const len = Math.max(A.nums.length, B.nums.length)
   for (let i = 0; i < len; i++) {
-    const x = A.nums[i] ?? 0
-    const y = B.nums[i] ?? 0
-    if (x !== y) return x > y ? 1 : -1
+    const order = compareDigits(A.nums[i] ?? '0', B.nums[i] ?? '0')
+    if (order) return order
   }
 
   // 数字段相同 → 比 prerelease：有 prerelease 的 < 没有的
@@ -76,9 +82,8 @@ export function compareVersions(a: string, b: string): number {
     const xn = /^\d+$/.test(x)
     const yn = /^\d+$/.test(y)
     if (xn && yn) {
-      const dx = Number(x)
-      const dy = Number(y)
-      if (dx !== dy) return dx > dy ? 1 : -1
+      const order = compareDigits(x, y)
+      if (order) return order
       continue
     }
     if (xn !== yn) return xn ? -1 : 1 // 数字标识符优先级低于字母

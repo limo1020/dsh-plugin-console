@@ -1,6 +1,7 @@
 import { registerHooks } from 'node:module'
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { retryableUpdateNames } from '../src/renderer/src/lib/update-feedback.ts'
 
 // Node runs these source files directly; Electron/Vite resolves extensionless imports.
 const engine = new URL('../src/main/engine/plugin-update.ts', import.meta.url)
@@ -208,4 +209,53 @@ test('partial update does not offer automatic retry for a package that disappear
   assert.equal(result.partial, true)
   assert.equal(result.updateOutcomes[0].status, 'unverified')
   assert.equal(result.restartRequired, true)
+})
+
+test('property: each nonzero batch item needs independent evidence, including with ignored builds', async () => {
+  const targets = ['a', 'b', 'c']
+  const versions = Object.fromEntries(targets.map(name => [name, '1.1.0']))
+  const states = [
+    { state: 'updated', row: name => plugin(name, '1.1.0') },
+    { state: 'failed', row: name => plugin(name) },
+    { state: 'unverified', row: name => ({ ...plugin(name), version: '1.1.0' }) },
+    { state: 'unverified', row: name => ({ ...plugin(name), spec: '^1.1.0' }) },
+    { state: 'unverified', row: name => ({ ...plugin(name), installed: false, version: null }) }
+  ]
+  for (const mode of ['failed', 'warning', 'timeout', 'incompatible', 'cancel']) {
+    for (const a of states) for (const b of states) for (const c of states) {
+      const cases = [a, b, c]
+      const after = cases.map(({ row }, i) => row(targets[i]))
+      const f = engineFixture({ code: 1, cancel: mode === 'cancel', after })
+      const run = f.rt.run
+      f.rt.run = async args => ({ ...await run(args), log: mode === 'warning' ? 'ERR_PNPM_IGNORED_BUILDS' : mode,
+        timedOut: mode === 'timeout', incompatible: mode === 'incompatible' ? ['host'] : [] })
+      const saved = []
+      f.rt.remember = rows => saved.push(...rows.map(row => row.after.name))
+      const result = await runPluginUpdate({ targets: [...targets, 'a'], versions }, true, f.rt)
+      const expected = cases.map(({ state }) => mode === 'cancel' ? 'cancelled'
+        : state === 'updated' && (mode === 'timeout' || mode === 'incompatible') ? 'unverified' : state)
+      const changed = cases.some(({ state }) => state !== 'failed')
+      const ok = expected.every(state => state === 'updated')
+      assert.deepEqual(result.updateOutcomes.map(row => [row.name, row.status, row.actual]),
+        targets.map((name, i) => [name, expected[i], after[i].version]), mode)
+      assert.deepEqual(saved, targets.filter((_, i) => expected[i] === 'updated'))
+      assert.deepEqual([...retryableUpdateNames(result.updateOutcomes)], targets.filter((_, i) => expected[i] === 'failed'))
+      assert.deepEqual([result.ok, result.partial, result.restartRequired], [ok, !ok && changed, changed])
+    }
+  }
+})
+
+test('property: link reconnection reads disk once, and never confirms a stopped command', async () => {
+  for (let mask = 0; mask < 32; mask++) {
+    const f = engineFixture({ code: mask & 1, cancel: !!(mask & 2) })
+    f.rt.list = async () => [{ ...plugin('a'), sourceKind: 'link' }]
+    const run = f.rt.run
+    f.rt.run = async args => ({ ...await run(args), timedOut: !!(mask & 4), incompatible: mask & 8 ? ['host'] : [] })
+    let reads = 0
+    f.rt.installedOnDisk = () => { reads++; return { present: !(mask & 16), version: mask & 16 ? null : '1.0.0' } }
+    const result = await runPluginUpdate({ targets: ['a'] }, false, f.rt)
+    assert.equal(result.ok, mask === 0, 'mask: ' + mask)
+    assert.equal(result.updateOutcomes[0].status, mask & 2 ? 'cancelled' : mask ? 'unverified' : 'unchanged')
+    assert.equal(reads, 1)
+  }
 })

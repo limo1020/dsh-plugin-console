@@ -523,12 +523,12 @@ export function SettingsDialog() {
                 </button>
               ))}
               <span className="settings__nav-meta">
-                外观改完即生效；环境 / 安装与网络要点「保存」。
+                外观即时生效。其他更改请点「保存」。
               </span>
             </nav>
 
             <section ref={paneRef} className="settings__pane" id={paneId} aria-labelledby={`${paneId}-title`}>
-              <h3 className="settings__pane-title" id={`${paneId}-title`}>{SECTIONS.find(item => item.key === section)?.label}</h3>
+              <h3 key={section} className="settings__pane-title" id={`${paneId}-title`}>{SECTIONS.find(item => item.key === section)?.label}</h3>
               {section === 'appearance' ? (
                 <>
                   {/* 深浅模式从「行为」组挪过来：它就是外观的一部分 */}

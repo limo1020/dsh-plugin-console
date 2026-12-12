@@ -1,11 +1,38 @@
-/* Animate one composited surface, not rows or keyboard focus. Avoid a transform on
-   the view: it would trap fixed detail/image overlays inside the scroll viewport. */
+/* One moving marker and one incoming surface, never a per-row cascade.
+   Fixed overlays must not live underneath a transformed route. */
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-motion="off"], [data-motion="reduced"]) .app__view:not(.app__view--logs) {
-    animation: workbench-page-enter 125ms cubic-bezier(.18,.72,.28,1);
+  :root:not([data-motion="off"], [data-motion="reduced"]) {
+    --spring: cubic-bezier(.23,1.18,.38,1);
+    .native-nav__marker { transition: top 290ms var(--ease-out), left 270ms var(--ease-out), width 235ms var(--ease-out), height 235ms var(--ease-out); }
+    .native-nav__item svg, .library-updates svg { transition: transform 235ms var(--spring); }
+    .native-nav__item:hover svg { transform: translateY(-1px) scale(1.08); }
+    .native-nav__item:active svg { transform: scale(.86); }
+    .app__view, .install__content:not([hidden]), .fp__section { animation: page-arrive 235ms var(--ease-out); }
+    .library-dashboard { animation: label-arrive 275ms var(--ease-out); }
+    :is(.paper-install,.library-overview__actions .btn,.library-tools > .btn,.library-layout) {
+      transition: transform var(--dur-fast) var(--spring), background-color var(--dur-fast), color var(--dur-fast), border-color var(--dur-fast);
+    }
+    :is(.paper-install,.library-overview__actions .btn,.library-tools > .btn,.library-layout):active:not(:disabled) { transform: scale(.975); }
+    .page-heading h1, .mkt__heading h1, .library-batch,
+    .settings__pane-title, .activity-event[open] .activity-detail { animation: label-arrive 235ms var(--ease-out); }
+    .workbench-sheet { animation: inspect 310ms var(--ease-out); }
+    .detail-enter { animation: label-arrive 230ms var(--ease-out); }
+    .native-check-meter circle { transition: stroke-dashoffset 125ms var(--ease-out); }
+    .library-updates:hover svg { transform: translateY(-2px); }
+    .app { transition: grid-template-columns 230ms var(--ease-out); }
+    .prow__open-hint { transition: transform 185ms var(--ease-out), opacity 145ms; transform: translateX(-4px); }
+    .prow:is(:hover,:focus-within,.is-selected) .prow__open-hint { transform: none; }
+    .library-heading h1 { animation: label-arrive 210ms var(--ease-out); }
+    .plist[data-layout="tiles"] .prow, .mkt .mkt__card {
+      transition: transform 190ms var(--ease-out), border-color 145ms, background-color 145ms, box-shadow 170ms;
+    }
+    .plist[data-layout="tiles"] .prow:hover, .mkt .mkt__card:hover {
+      transform: translateY(-2px); box-shadow: 0 3px 8px #0b303911;
+    }
+    .plist[data-layout="tiles"] .prow:active, .mkt .mkt__card:active { transform: scale(.992); }
+    .mkt__icon-slot > img[data-loaded], .picon-img { animation: page-arrive 165ms var(--ease-out); }
   }
 }
-@keyframes workbench-page-enter {
-  from { opacity: .84; }
-  to { opacity: 1; }
-}
+@keyframes page-arrive { from { opacity: .78; } }
+@keyframes label-arrive { from { opacity: .79; transform: translateY(5px); } }
+@keyframes inspect { from { opacity: 0; transform: translateX(44px); } }

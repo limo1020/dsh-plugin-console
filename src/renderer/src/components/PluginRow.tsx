@@ -45,7 +45,7 @@ export const PluginRow = memo(function PluginRow({ rec, selected, picked, localO
           aria-label={`选择 ${rec.name}`} title={pickable ? undefined : '此插件不可批量操作'} />
       </span>
       <div className="prow__main" role="cell">
-        <PluginIcon profile={rec.profile} name={rec.name} size={34} radius={8} localOnly={localOnly} defer={!selected} />
+        <PluginIcon profile={rec.profile} name={rec.name} size={42} radius={10} localOnly={localOnly} defer={!selected} />
         <div className="prow__identity">
           <div className="prow__titleline">
             <button ref={nameButton} type="button" className="prow__name truncate"

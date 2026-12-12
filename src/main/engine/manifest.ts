@@ -78,18 +78,6 @@ function defaultFileName(profile: string): string {
   return `dsh-plugins-${safe}-${stamp}.json`
 }
 
-/** 读 <profileDir>/package.json 的 dependencies（拿原始 spec 用） */
-function depsOfProfile(profile: string): Record<string, string> {
-  try {
-    const pkg = inventory.readProfileJson(profile)
-    const deps = pkg?.['dependencies']
-    if (deps && typeof deps === 'object') return deps as Record<string, string>
-  } catch {
-    /* 读不到就用空表，spec 从 PluginRecord 兜底 */
-  }
-  return {}
-}
-
 /* ------------------------------------------------------------------ *
  * build
  * ------------------------------------------------------------------ */
@@ -125,8 +113,11 @@ export interface ManifestBuildResult {
  */
 export async function build(profile: string): Promise<ManifestBuildResult> {
   try {
-    const list = await inventory.listPlugins(profile)
-    const deps = depsOfProfile(profile)
+    // 先绑定本次读取；不能在 await 之后重新按配置名查目录或依赖。
+    const [list, info] = await Promise.all([
+      inventory.listPlugins(profile, { strict: true }),
+      env.getRuntimeInfo().catch(() => null)
+    ])
 
     const plugins: ManifestEntry[] = []
     /** 本机路径来源的包：不写进清单，但要把名字说出来 */
@@ -142,9 +133,8 @@ export async function build(profile: string): Promise<ManifestBuildResult> {
       const name = skippedName
       if (!name) continue
 
-      const rawSpec = nonEmpty(deps[name]) ?? nonEmpty(rec.spec) ?? ''
-      /* spec 缺失（比如只存在于 bundles 里）：退化成包名，至少保证能装 */
-      const spec = rawSpec || name
+      // inventory 记录的即是此次读取的原始依赖；仅在 bundles 中的包没有 spec。
+      const spec = nonEmpty(rec.spec) ?? name
 
       plugins.push({
         name,
@@ -160,19 +150,11 @@ export async function build(profile: string): Promise<ManifestBuildResult> {
     plugins.sort((a, b) => a.name.localeCompare(b.name))
     skipped.sort((a, b) => a.localeCompare(b))
 
-    let dshVersion: string | null = null
-    try {
-      const info = await env.getRuntimeInfo()
-      dshVersion = nonEmpty(info?.runtimeVersion)
-    } catch {
-      dshVersion = null
-    }
-
     const file: ManifestFile = {
       kind: MANIFEST_KIND,
       version: MANIFEST_VERSION,
       exportedAt: new Date().toISOString(),
-      dshVersion,
+      dshVersion: nonEmpty(info?.runtimeVersion),
       profile: String(profile ?? ''),
       plugins
     }
@@ -484,10 +466,10 @@ export async function preview(profile: string, text: string, profileDir?: string
 
   // 只读。即使同名包有差异，也不自动覆盖用户已安装的版本或加载设置。
   const installed = new Map<string, PluginRecord>()
+  let directory: string
   try {
-    const rows = profileDir === undefined
-      ? await inventory.listPlugins(target, { strict: true })
-      : await inventory.listPluginsAtDirectory(target, profileDir, { strict: true })
+    directory = profileDir ?? env.getProfileDir(target)
+    const rows = await inventory.listPluginsAtDirectory(target, directory, { strict: true })
     for (const rec of rows) {
       if (rec.installed && rec.name) installed.set(rec.name, rec)
     }
@@ -507,7 +489,7 @@ export async function preview(profile: string, text: string, profileDir?: string
   const missing: ManifestEntry[] = []
   const differences: ManifestDifference[] = []
   const recovery: ManifestPreview['recovery'] = []
-  const points = new Map(readRollbackPoints(env.getProfileDir(target)).map((point) => [point.name, point]))
+  const points = new Map(readRollbackPoints(directory).map((point) => [point.name, point]))
   for (const e of file.plugins) {
     const current = installed.get(e.name)
     if (!current) {

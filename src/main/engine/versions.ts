@@ -232,22 +232,10 @@ async function resolveCurrent(opts: {
   if (!opts.profile) return null
 
   try {
-    const list = await listPlugins(opts.profile)
-    if (!Array.isArray(list)) return null
-    const hit = list.find((r) => r && r.name === name)
-    const version = hit && typeof hit.version === 'string' ? hit.version.trim() : ''
-    if (version) return version
-
-    // git 形态：profile 里的键名不一定等于 owner/repo（通常只写仓库名）
-    if (source === 'git') {
-      const short = name.split('/').pop()
-      if (short) {
-        const alt = list.find((r) => r && r.name === short)
-        const altVersion = alt && typeof alt.version === 'string' ? alt.version.trim() : ''
-        if (altVersion) return altVersion
-      }
-    }
-    return null
+    // Git 形态先查完整坐标，再回退仓库短名。
+    const short = source === 'git' ? name.split('/').pop() : undefined
+    const list = await listPlugins(opts.profile, { onlyNames: new Set(short ? [name, short] : [name]) })
+    return list.find((r) => r.name === name)?.version || list.find((r) => r.name === short)?.version || null
   } catch {
     return null
   }

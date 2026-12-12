@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import { directorySize } from '../src/main/engine/directory-size.ts'
 import { exactVersion, isBuildWarning, targetSatisfied, verifiedNpmBatchWrite } from '../src/main/engine/operation-result.ts'
 import { getStatePath, readConsoleState, writeConsoleState } from '../src/main/engine/state.ts'
@@ -64,7 +65,28 @@ test('DSH baseline appends missing settings without replacing existing values or
   assert.equal(readFileSync(file, 'utf8'), '[broken')
 })
 
-test('official lock errors never cause writes or replay the callback', async t => {
+test('property: baseline is idempotent and never changes explicit pnpm choices or build policy', t => {
+  const dir = scratch(t)
+  const file = join(dir, 'pnpm-workspace.yaml')
+  for (let mask = 0; mask < 32; mask++) for (const format of ['block', 'flow', 'explicit']) {
+    const before = { packages: ['.'] }
+    if (mask & 1) before.nodeLinker = 'isolated'
+    if (mask & 2) before.autoInstallPeers = true
+    if (mask & 4) before.strictDepBuilds = true
+    if (mask & 8) before.allowBuilds = { demo: false }
+    if (mask & 16) before.minimumReleaseAge = 1440
+    const block = stringifyYaml(before)
+    const source = format === 'flow' ? JSON.stringify(before) : format === 'explicit' ? block + '...\n' : block
+    writeFileSync(file, source)
+    ensurePnpmBaseline(dir)
+    const once = readFileSync(file, 'utf8')
+    assert.deepEqual(parseYaml(once), { nodeLinker: 'hoisted', autoInstallPeers: false, ...before })
+    assert.deepEqual(ensurePnpmBaseline(dir), [])
+    assert.equal(readFileSync(file, 'utf8'), once)
+  }
+})
+
+test('property: optional and required locks cannot replay a successful or failed callback', async t => {
   const dir = scratch(t)
   const scope = join(dir, 'resources', 'app', 'dsh', 'node_modules', '@deepseek-ai')
   const fixtures = {
@@ -78,11 +100,22 @@ test('official lock errors never cause writes or replay the callback', async t =
     mkdirSync(join(target, '..'), { recursive: true })
     writeFileSync(target, content)
   }
-  let calls = 0
-  await assert.rejects(withOfficialLock(dir, join(dir, 'busy'), async () => ++calls), /lock busy/)
-  assert.equal(calls, 0)
-  await assert.rejects(withOfficialLock(dir, join(dir, 'file'), async () => { calls++; throw new Error('write failed') }), /write failed/)
-  assert.equal(calls, 1)
+  for (const mode of ['missing', 'busy', 'available']) for (const required of [true, false]) {
+    for (const error of [true, false]) {
+      let calls = 0
+      const operation = async () => {
+        calls++
+        if (error) throw Error('write failed')
+        return 42
+      }
+      const pending = withOfficialLock(mode === 'missing' ? null : dir, join(dir, mode), operation, { required })
+      const blocked = mode === 'busy' || (required && mode === 'missing')
+      if (blocked) await assert.rejects(pending, mode === 'busy' ? /lock busy/ : /官方文件锁/)
+      else if (error) await assert.rejects(pending, /write failed/)
+      else assert.equal(await pending, 42)
+      assert.equal(calls, blocked ? 0 : 1)
+    }
+  }
 })
 
 test('size is measured only inside the requested directory', async t => {
