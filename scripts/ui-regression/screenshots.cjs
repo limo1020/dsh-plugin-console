@@ -1,0 +1,76 @@
+// Capture the renderer exactly as displayed. Only IPC data comes from the fixture.
+const { chromium } = require(process.env.PLAYWRIGHT_PATH || 'playwright')
+const { resolve } = require('node:path')
+const { mkdir } = require('node:fs/promises')
+
+async function capture() {
+  const output = resolve(process.argv[3] || 'docs/screenshots')
+  await mkdir(output, { recursive: true })
+  const browser = await chromium.launch({ executablePath: process.env.DSH_CHROME })
+  try {
+    const page = await browser.newPage({ viewport: { width: 1360, height: 920 } })
+    page.setDefaultTimeout(5000)
+    const url = 'http://localhost/preview?demo&theme='
+    let preview = resolve(process.argv[2])
+    await page.route('**/*', route => route.request().url().startsWith(url)
+      ? route.fulfill({ path: preview }) : route.abort())
+    const open = async theme => {
+      await page.goto(url + theme)
+      await page.waitForSelector('.prow')
+      await page.waitForSelector('.app[data-intro]', { state: 'detached' })
+    }
+    const nav = name => page.locator('.dock__item[aria-label="' + name + '"]').click()
+    const shot = async (name, selector) => {
+      await page.waitForSelector(selector)
+      await page.mouse.move(1, 1)
+      await page.evaluate(() => document.fonts.ready)
+      await page.waitForFunction(() => !document.documentElement.matches(':active-view-transition'))
+      await page.evaluate(() => Promise.allSettled(document.getAnimations()
+        .filter(animation => animation.timeline === document.timeline && animation.effect.getTiming().iterations !== Infinity)
+        .map(animation => animation.finished)))
+      await page.screenshot({ path: resolve(output, name + '.png') })
+      console.log(name)
+    }
+    await open('light')
+    await shot('plugin-library-light', '.prow')
+    await page.locator('.recovery-overview').click()
+    await shot('version-recovery', '.recovery-overview__body:popover-open')
+    await page.keyboard.press('Escape')
+    await nav('插件市场')
+    await shot('plugin-market', '.mkt__card')
+    await page.locator('.mkt__card-face').first().click()
+    await shot('plugin-market-detail', '.mkt__sheet')
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('.mkt__sheet', {state:'detached'})
+    await nav('运行日志')
+    await shot('activity', '.activity-event')
+    await nav('字体')
+    await page.locator('.fpick__trigger').first().click()
+    await page.locator('.fpick__search').fill('Noto Serif CJK SC')
+    await page.keyboard.press('Enter')
+    await page.locator('.fp__toolbar button:visible:has-text("对比")').click()
+    await shot('font-settings', '.specimen[data-compare=true]')
+    await open('dark')
+    await page.locator('.library-layout').click()
+    await shot('plugin-library-dark', '.plist[data-layout="list"]')
+    await page.locator('.prow__name').first().click()
+    await shot('plugin-detail-overlay-dark', '#plugin-inspector')
+    await page.keyboard.press('Escape')
+    await nav('环境与设置')
+    await page.locator('.settings__nav-item:has-text("外观")').click()
+    await shot('settings-appearance', '.appearance')
+    if (process.argv[4]) {
+      preview = resolve(process.argv[4])
+      await open('dark')
+      await nav('安装插件')
+      await page.getByRole('button',{name:'演示安装',exact:true}).click()
+      await page.locator('.dialog__foot').getByRole('button',{name:'安装',exact:true}).click()
+      await page.waitForSelector('.task-state:has-text("处理依赖")')
+      await page.locator('.task-toggle').click()
+      await shot('plugin-progress', '.operation-bar[data-open=true] .task-count')
+    }
+  } finally {
+    await browser.close()
+  }
+}
+capture().catch(error => { console.error(error); process.exitCode = 1 })

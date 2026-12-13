@@ -1,5 +1,5 @@
 import { useMemo, useState, type Ref } from 'react'
-import { Download, Plus, RotateCw, Search, X } from 'lucide-react'
+import { FileOutput, RotateCw, Search, X } from 'lucide-react'
 import { useConsole } from '../lib/store'
 import { isLocalPluginSource } from '../lib/plugin-view-preferences'
 
@@ -27,9 +27,6 @@ export function LibraryToolbar({ searchRef }: { searchRef: Ref<HTMLInputElement>
           </button>
         ) : <kbd className="kbd" aria-hidden="true">Ctrl K</kbd>}
       </div>
-      <button type="button" className="btn paper-install" onClick={() => actions.setView('install')}>
-        <Plus size={16} aria-hidden="true" /> 安装插件
-      </button>
     </div>
   )
 }
@@ -47,13 +44,13 @@ export function LibraryTools() {
   const blocked = !!state.op || state.pluginsLoading || !state.activeProfile
   return (
     <div className="library-tools">
-      <button type="button" className="btn btn--ghost" onClick={() => void actions.loadPlugins()}
-        disabled={blocked || state.check?.running}>
-        <RotateCw size={15} aria-hidden="true" /> 刷新列表
+      <button type="button" className="icon-btn" title="刷新列表" aria-label="刷新列表" onClick={() => void actions.loadPlugins()}
+        disabled={blocked || state.checking}>
+        <RotateCw size={15} aria-hidden="true" />
       </button>
-      <button type="button" className="btn btn--ghost" onClick={() => void exportManifest()}
+      <button type="button" className="btn" onClick={() => void exportManifest()}
         disabled={exporting || blocked || !state.ready || !!state.pluginsError || !canExport}>
-        <Download size={15} aria-hidden="true" /> {exporting ? '正在导出…' : '导出清单'}
+        <FileOutput size={15} aria-hidden="true" /> {exporting ? '正在导出…' : '导出清单'}
       </button>
     </div>
   )

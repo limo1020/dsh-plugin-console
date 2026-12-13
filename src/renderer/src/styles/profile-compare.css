@@ -13,7 +13,7 @@
 .profile-compare .page-heading .btn { height: 36px; background: var(--bg-1); }
 .profile-compare__toolbar {
   display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr);
-  gap: 12px; align-items: center; margin-block: 8px;
+  gap: 18px; align-items: center; margin-block: 8px; padding: 18px 22px; background: var(--paper-nav); border-radius: var(--radius-lg);
 }
 .profile-compare__toolbar label {
   display: grid; gap: 9px; min-width: 0;
@@ -23,7 +23,7 @@
   width: 100%; min-width: 0; height: 48px; font: 600 16px var(--font-mono);
   border: 1px solid var(--border); color: var(--fg-0); background-color: var(--bg-1);
 }
-.profile-compare__swap.icon-btn { margin-top: 27px; width: 37px; height: 37px; background: var(--bg-1); border: 1px solid var(--border); }
+.profile-compare__swap.icon-btn { margin-top: 27px; border-radius: 50%; width: 37px; height: 37px; background: var(--bg-1); border: 1px solid var(--border); }
 .profile-compare__swap.icon-btn:hover { color: var(--accent); border-color: var(--accent-line); }
 .profile-compare__plugin { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .profile-compare__plugin > div { min-width: 0; }
@@ -36,7 +36,7 @@
 .profile-compare__notice {
   padding: 14px 12px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   color: var(--fg-2);
   overflow-wrap: anywhere;
 }
@@ -45,7 +45,7 @@
   min-height: min(115px, 27vh); background: var(--bg-1); box-shadow: var(--cast);
   overflow: auto;
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
 }
 
 .profile-compare__table {

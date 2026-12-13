@@ -3,22 +3,20 @@ import { CircleAlert, X } from 'lucide-react'
 import { ConsoleProvider, useConsole } from './lib/store'
 import { api, toMessage } from './api'
 import './styles/workbench-motion.css'
-import './styles/logdrawer.css'
 import { EnvDiagnostics, missingEnvParts, wrongPickMessage } from './components/EnvDiagnostics'
-import { OperationBar } from './components/OperationBar'
 import { ViewErrorBoundary } from './components/ViewErrorBoundary'
 import { PluginList } from './components/PluginList'
 import { RuntimeProvision } from './components/RuntimeProvision'
 import { SettingsDialog } from './components/SettingsDialog'
 import type { ProfilePickerHandle } from './components/ProfilePicker'
-import { StatusBar } from './components/StatusBar'
-import { SidebarShell } from './components/SidebarShell'
+import { Dock } from './components/Dock'
 import { TitleBar } from './components/TitleBar'
 import { Toasts } from './components/Toasts'
 import { fontStack } from './lib/fonts'
 import { markStartup } from './lib/startup-timings'
 import { workbenchShortcut } from './lib/workbench-shortcuts'
-import { FontPanel, InstallPanel, LogDrawer, MarketPage, PluginDetail, ProfileCompare, warmWorkbenchOnIdle } from './lib/workbench-routes'
+import { LogDrawer } from './components/LogDrawer'
+import { FontPanel, InstallPanel, MarketPage, PluginDetail, ProfileCompare } from './lib/workbench-routes'
 
 const ConfirmDialog = lazy(() => import('./components/ConfirmDialog').then(({ ConfirmDialog }) => ({ default: ConfirmDialog })))
 export function App() {
@@ -34,8 +32,21 @@ function Shell() {
   const lastDetail = useRef<HTMLDivElement | null>(null)
   const lastDetailId = useRef<string | null>(null)
   const detailOrigin = useRef<HTMLElement | null>(null)
-  const routesCanWarm = state.ready && !state.pluginsLoading
-  useEffect(() => routesCanWarm ? warmWorkbenchOnIdle() : undefined, [routesCanWarm])
+  const [intro, setIntro] = useState(() => !document.documentElement.dataset.motion &&
+    !matchMedia('(prefers-reduced-motion: reduce)').matches)
+  useEffect(() => {
+    if (!intro) return
+    const skip = () => setIntro(false)
+    const media = matchMedia('(prefers-reduced-motion: reduce)')
+    window.addEventListener('pointerdown', skip, true)
+    window.addEventListener('keydown', skip, true)
+    media.addEventListener('change', skip)
+    return () => {
+      window.removeEventListener('pointerdown', skip, true)
+      window.removeEventListener('keydown', skip, true)
+      media.removeEventListener('change', skip)
+    }
+  }, [intro])
   const tabs = state.view === 'plugins'
   const searchLibrary = useCallback(() => {
     if (searchRef.current) {
@@ -67,9 +78,10 @@ function Shell() {
     apply()
     media.addEventListener('change', apply)
     root.dataset.contrast = settings.enhanceContrast ? 'high' : 'normal'
-    root.dataset.motion = settings.motionLevel
+    if (state.settings || !root.dataset.motion) root.dataset.motion = settings.motionLevel
+    if (settings.motionLevel !== 'full') setIntro(false)
     return () => media.removeEventListener('change', apply)
-  }, [mode, settings.enhanceContrast, settings.motionLevel])
+  }, [mode, settings.enhanceContrast, settings.motionLevel, !!state.settings])
 
   useLayoutEffect(() => {
     const style = document.documentElement.style
@@ -106,7 +118,8 @@ function Shell() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return
+      if (event.defaultPrevented || event.isComposing || document.querySelector('dialog[open]')) return
+      if (event.key === 'Escape' && document.querySelector(':popover-open')) return
       if (event.key === 'Escape') {
         if (state.confirm) actions.cancelConfirm()
         else if (state.settingsOpen) actions.closeSettings()
@@ -159,12 +172,11 @@ function Shell() {
     </div>
   ) : null
   return (
-    <div className="app" data-nav={settings.sidebarExpanded === false ? "compact" : "full"}>
-      <SidebarShell profileRef={profileRef} />
-      <TitleBar searchLibrary={searchLibrary} />
+    <div className="app" data-view={state.view} data-intro={intro || undefined}
+      onAnimationEnd={intro ? event => { if (event.animationName === 'whale-flight') setIntro(false) } : undefined}>
+      <TitleBar profileRef={profileRef} searchLibrary={searchLibrary} />
       <div className="app__body">
         <main className="app__main">
-          <OperationBar />
           {envBroken ? <EnvSetupCard /> : null}
           {!envBroken && warnings.length ? (
             <div className="banner banner--warn app__warn" role="status">
@@ -182,7 +194,7 @@ function Shell() {
                 else actions.openPluginLibrary(false)
               }}>{tabs ? '重新加载界面' : '返回插件库'}</button>
             </section>}>
-              <Suspense fallback={state.view === 'logs' ? <LogRoutePending /> : (
+              <Suspense fallback={(
                 <section aria-busy="true">
                   <PageHeading title={state.view === 'market' ? '插件市场' : state.view === 'install' ? '安装插件' : state.view === 'fonts' ? '字体' : '配置对比'} />
                 </section>
@@ -190,7 +202,7 @@ function Shell() {
               {state.view === 'compare' ? <ProfileCompare /> : tabs ? <PluginList searchRef={searchRef} /> : state.view === 'logs' ? <LogDrawer /> : state.view === 'market' ? <MarketPage /> : state.view === 'install' ? (
                 <>
                   <PageHeading title="安装插件" />
-                  <InstallPanel />
+                  <InstallPanel key={state.activeProfile} />
                 </>
               ) : <FontPanel profile={state.activeProfile} />}
               </Suspense>
@@ -199,27 +211,12 @@ function Shell() {
         </main>
         {inspector}
       </div>
-      <StatusBar />
+      <Dock />
       <SettingsDialog />
       {state.confirm ? <Suspense fallback={null}><ConfirmDialog /></Suspense> : null}
       <Toasts />
     </div>
   )
-}
-
-/** Keep the log layout legible while its separate renderer chunk is loading. */
-function LogRoutePending() {
-  return <section className="activity-page" aria-label="运行日志">
-    <header className="page-heading"><div><h1>运行日志</h1><p>正在打开日志视图…</p></div></header>
-    <div className="activity-tools activity-filters" aria-hidden="true">
-      <span className="activity-search" />
-    </div>
-    <div className="activity-table" role="region" aria-label="实时日志列表" aria-busy="true">
-      <div className="activity-head activity-grid"><span>时间</span><span>来源</span><span>级别</span><span>事件</span></div>
-      <p className="activity-empty" role="status">正在打开日志视图…</p>
-    </div>
-    <div className="activity-foot" aria-hidden="true" />
-  </section>
 }
 
 function PageHeading({ title }: { title: string }) {

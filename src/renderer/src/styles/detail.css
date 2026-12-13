@@ -10,7 +10,7 @@
   display: grid;
   flex: none;
   gap: 12px;
-  padding: 15px 24px 0;
+  padding: 18px 24px; background: linear-gradient(130deg,var(--paper-nav),var(--accent-soft));
 }
 .detail__topline {
   display: flex;
@@ -83,7 +83,7 @@
 .detail__note { margin-top: 8px; }
 .detail__picker { overflow-y: auto; max-height: 48%; padding: 8px 14px; border-top: 1px solid var(--border); }
 .detail__actions {
-  padding: 14px 21px; max-height: 32%; overflow-y: auto;
+  padding: 18px 21px; max-height: 32%; overflow-y: auto;
   flex: none;
   display: flex;
   align-items: center;

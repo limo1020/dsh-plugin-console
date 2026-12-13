@@ -6,12 +6,12 @@
  * 动作：runOp({kind:'install', profile, spec})、runOp({kind:'install-manifest', profile, spec})（日志进 LogDrawer）
  */
 
-import { lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { lazy, Suspense, useEffect, useId, useRef, useState, type Dispatch, type SetStateAction, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { FileInput, FolderOpen, GitBranch, Link2, Package, Search, ShoppingBag, Terminal, type LucideIcon } from 'lucide-react'
 import type { InstallPreview, ManifestPreview, SearchHit, VersionOption } from '../../../shared/types'
 import { matchesInstallPreview } from '../lib/install-preview'
 import { queueCandidate } from '../lib/local-install-queue'
-import { api, toMessage, useDebouncedValue } from '../api'
+import { api, isDemo, toMessage, useDebouncedValue } from '../api'
 import { useConsole, type InstallConfirmHint } from '../lib/store'
 import { hitDesc } from '../lib/desc'
 import { EmptyState } from './EmptyState'
@@ -48,7 +48,14 @@ const TABS: { icon: LucideIcon; key: Tab; label: string; hint: string }[] = [
   { key: 'market', icon: ShoppingBag, label: '插件市场', hint: '浏览社区插件目录' }
 ]
 
+type InstallTabProps = { profile: string; busy: boolean; draft: [string, Dispatch<SetStateAction<string>>] }
+
 export function InstallPanel() {
+  // Keep only the inputs when switching tabs. Remounting refreshes each preview.
+  const source = useState(isDemo ? 'dsh-demo-plugin' : '')
+  const search = useState('')
+  const manual = useState('')
+  const manifest = useState('')
   const { state, actions } = useConsole()
   const [tab, setTab] = useState<Tab>('auto')
   const tabsId = useId()
@@ -218,10 +225,10 @@ export function InstallPanel() {
             tabIndex={tab === key ? 0 : -1}
           >
             {tab === key && (
-              key === 'auto' ? <AutoTab profile={profile} busy={busy} /> :
-                key === 'search' ? <SearchTab profile={profile} busy={busy} /> :
-                key === 'manual' ? <ManualTab profile={profile} busy={busy} /> :
-                key === 'manifest' ? <ImportTab profile={profile} busy={busy} /> :
+              key === 'auto' ? <AutoTab profile={profile} busy={busy} draft={source} /> :
+                key === 'search' ? <SearchTab profile={profile} busy={busy} draft={search} /> :
+                key === 'manual' ? <ManualTab profile={profile} busy={busy} draft={manual} /> :
+                key === 'manifest' ? <ImportTab profile={profile} busy={busy} draft={manifest} /> :
                 <Suspense fallback={<span className="muted" role="status">正在打开市场…</span>}>
                   <MarketTab profile={profile} embedded />
                 </Suspense>
@@ -236,9 +243,9 @@ export function InstallPanel() {
 
 /* ---------------------------------------------------------------- 智能输入 */
 
-function AutoTab({ profile, busy }: { profile: string; busy: boolean }) {
+function AutoTab({ profile, busy, draft }: InstallTabProps) {
   const { state, actions } = useConsole()
-  const [input, setInput] = useState('')
+  const [input, setInput] = draft
   const debounced = useDebouncedValue(input.trim(), 400)
 
   const [checked, setChecked] = useState<{ input: string; profile: string; preview?: InstallPreview; error?: string } | null>(null)
@@ -285,7 +292,7 @@ function AutoTab({ profile, busy }: { profile: string; busy: boolean }) {
       : undefined
     const res = await actions.installSpec(spec, profile, hint)
     if (res?.ok) {
-      setInput('')
+      setInput(value => value.trim() === spec ? '' : value)
       setChecked(null)
       setPickOpen(false)
     }
@@ -335,7 +342,7 @@ function AutoTab({ profile, busy }: { profile: string; busy: boolean }) {
             title={parsedOk ? '调用 pnpm add 安装' : '预检没通过，先修输入'}
           >
             {busy ? <span className="spinner spinner--sm" /> : null}
-            安装
+            {isDemo ? '演示安装' : '安装'}
           </button>
           <button type="button" className="btn btn--ghost" disabled={!enqueueable}
             title="只支持版本已确认且尚未安装的 npm 包"
@@ -344,7 +351,7 @@ function AutoTab({ profile, busy }: { profile: string; busy: boolean }) {
           </button>
         </div>
         <span className="field__hint">
-          先检查来源和版本。确认安装后，pnpm 才会修改此配置的 package.json。
+          {isDemo ? '确认后播放安装演示，不会下载插件或修改本机文件。' : '先检查来源和版本。确认安装后，pnpm 才会修改此配置的 package.json。'}
         </span>
       </div>
 
@@ -446,13 +453,14 @@ function AutoTab({ profile, busy }: { profile: string; busy: boolean }) {
 
 /* ---------------------------------------------------------------- 搜索 npm */
 
-function SearchTab({ profile, busy }: { profile: string; busy: boolean }) {
+function SearchTab({ profile, busy, draft }: InstallTabProps) {
   const { state, actions } = useConsole()
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = draft
   const debounced = useDebouncedValue(query.trim(), 400)
 
   const [hits, setHits] = useState<SearchHit[] | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [pending, setLoading] = useState(false)
+  const loading = pending || debounced !== query.trim()
   const [err, setErr] = useState<string | null>(null)
   /** 正在给它挑版本的那条搜索结果（包名）；null = 面板收着 */
   const [pickFor, setPickFor] = useState<string | null>(null)
@@ -495,7 +503,7 @@ function SearchTab({ profile, busy }: { profile: string; busy: boolean }) {
             className="input input--lg"
             placeholder="例如 dsh / deepseek / cordis"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => { setQuery(e.target.value); setPickFor(null) }}
             spellCheck={false}
             aria-label="搜索 npm"
           />
@@ -503,7 +511,7 @@ function SearchTab({ profile, busy }: { profile: string; busy: boolean }) {
         <span className="field__hint">从 npm 注册表中查找，最多返回 25 个匹配项。</span>
       </div>
 
-      {err ? <div className="banner banner--danger" role="alert">搜索失败：{err}</div> : null}
+      {!loading && err ? <div className="banner banner--danger" role="alert">搜索失败：{err}</div> : null}
 
       {loading ? (
         <div className="install__hits" aria-hidden="true">
@@ -610,9 +618,9 @@ function SearchTab({ profile, busy }: { profile: string; busy: boolean }) {
 
 /* ---------------------------------------------------------------- 手动 spec */
 
-function ManualTab({ profile, busy }: { profile: string; busy: boolean }) {
+function ManualTab({ profile, busy, draft }: InstallTabProps) {
   const { state, actions } = useConsole()
-  const [spec, setSpec] = useState('')
+  const [spec, setSpec] = draft
   const [pickOpen, setPickOpen] = useState(false)
 
   const onInstall = async () => {
@@ -620,7 +628,7 @@ function ManualTab({ profile, busy }: { profile: string; busy: boolean }) {
     if (!s) return
     const res = await actions.installSpec(s, profile)
     if (res?.ok) {
-      setSpec('')
+      setSpec(value => value.trim() === s ? '' : value)
       setPickOpen(false)
     }
   }
@@ -700,9 +708,9 @@ const MISSING_PREVIEW_MAX = 12
 // 主进程也会验证粘贴或导入的 UTF-8 内容。
 const MAX_MANIFEST_FILE_BYTES = 1024 * 1024
 
-function ImportTab({ profile, busy }: { profile: string; busy: boolean }) {
+function ImportTab({ profile, busy, draft }: InstallTabProps) {
   const { actions } = useConsole()
-  const [text, setText] = useState('')
+  const [text, setText] = draft
   const [fileName, setFileName] = useState<string | null>(null)
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set())
   const [checked, setChecked] = useState<{
@@ -739,8 +747,11 @@ function ImportTab({ profile, busy }: { profile: string; busy: boolean }) {
     }
   }, [debounced, profile, reading, revision])
 
+  const readVersion = useRef(0)
+  useEffect(() => () => { readVersion.current++ }, [])
   const onPickFile = async (file: File | null) => {
     if (!file || locked) return
+    const version = ++readVersion.current
     setText('')
     setSelected(new Set())
     setChecked(null)
@@ -752,7 +763,8 @@ function ImportTab({ profile, busy }: { profile: string; busy: boolean }) {
     setReading(true)
     setReadErr(null)
     try {
-      setText(await file.text())
+      const value = await file.text()
+      if (version === readVersion.current) setText(value)
     } catch (e: unknown) {
       setReadErr(`读不了这个文件：${toMessage(e)}`)
     } finally {

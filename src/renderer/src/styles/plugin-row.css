@@ -20,6 +20,9 @@
 
 .prow__desc {
   display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   min-width: 0;
   color: var(--fg-2);
   font: var(--fs-xs)/1.35 var(--font-ui);

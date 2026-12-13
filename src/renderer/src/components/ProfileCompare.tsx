@@ -1,3 +1,4 @@
+import { transitionView } from '../lib/motion'
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowLeftRight, RefreshCw } from 'lucide-react'
 import type { PluginRecord } from '../../../shared/types'
@@ -84,7 +85,7 @@ export default function ProfileCompare() {
         </label>
         <button className="icon-btn profile-compare__swap" type="button" title="交换左右配置" aria-label="交换左右配置"
           disabled={!left || !right || writableOperation}
-          onClick={() => setSelection({ left: right, right: left })}>
+          onClick={() => transitionView('swap', () => setSelection({ left: right, right: left }))}>
           <ArrowLeftRight size={18} aria-hidden="true" />
         </button>
         <label>

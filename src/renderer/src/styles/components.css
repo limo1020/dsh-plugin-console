@@ -1,150 +1,3 @@
-/* =============================== 环境面板 =============================== */
-
-.env {
-  border-top: 1px solid var(--border-soft);
-}
-
-.env__toggle {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-1);
-  border: 0;
-  background: transparent;
-  color: var(--fg-1);
-  font: inherit;
-  font-size: var(--fs-sm);
-  cursor: pointer;
-  transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
-}
-
-.env__toggle:hover {
-  color: var(--fg-0);
-  background: var(--bg-hover);
-}
-
-.env__caret {
-  display: inline-block;
-  width: 12px;
-  text-align: center;
-  font-size: 9px;
-  color: var(--fg-2);
-  transition: transform var(--dur-fast) var(--ease-out);
-}
-
-.env__caret.is-open {
-  transform: rotate(90deg);
-}
-
-.env__title {
-  font-weight: 500;
-}
-
-.env__warn-badge {
-  margin-left: auto;
-}
-
-.env__dot {
-  margin-left: auto;
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-pill);
-  background: var(--ok);
-}
-
-.env__state {
-  font-size: var(--fs-xxs);
-  color: var(--fg-2);
-}
-
-.env__body {
-  padding: 0 var(--space-1) var(--space-2);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.env__row {
-  display: grid;
-  grid-template-columns: 74px minmax(0, 1fr);
-  gap: var(--space-2);
-  font-size: var(--fs-xs);
-  line-height: 1.5;
-}
-
-.env__key {
-  color: var(--fg-2);
-  white-space: nowrap;
-}
-
-.env__val {
-  color: var(--fg-1);
-  min-width: 0;
-}
-
-.env__val--warn {
-  color: var(--warn);
-}
-
-.env__val--danger {
-  color: var(--danger);
-}
-
-.env__val--mute {
-  color: var(--fg-2);
-}
-
-.env__empty {
-  margin: var(--space-2) 0;
-  font-size: var(--fs-xs);
-  color: var(--fg-2);
-}
-
-.env__warnings {
-  margin-top: var(--space-2);
-  padding: var(--space-2);
-  border: 1px solid var(--warn-line);
-  background: var(--warn-soft);
-  border-radius: var(--radius-sm);
-}
-
-.env__warnings-title {
-  margin: 0 0 var(--space-1);
-  font-size: var(--fs-xxs);
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--warn);
-}
-
-.env__warnings ul {
-  margin: 0;
-  padding-left: 14px;
-  font-size: var(--fs-xs);
-  color: var(--warn);
-  line-height: 1.5;
-}
-
-.env__warnings li + li {
-  margin-top: 3px;
-}
-
-.env__actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin-top: var(--space-2);
-  flex-wrap: wrap;
-}
-
-.env__err {
-  font-size: var(--fs-xs);
-  color: var(--danger);
-  min-width: 0;
-  word-break: break-word;
-}
-
 /* =============================== 安装面板 =============================== */
 
 .install {
@@ -160,22 +13,21 @@
 
 .app__view--install > .install { padding-block-start: 4px; }
 .install__tabs {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 2px clamp(6px,1.5vw,27px);
-  padding: 0; border-block-end: 1px solid var(--border);
+  display: flex; width: fit-content; max-width: 100%; flex-wrap: wrap; align-items: center; gap: 3px;
+  padding: 4px; border-radius: var(--radius-md); background: var(--bg-2);
 }
 .install__tab {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-  min-height: 42px; white-space: nowrap; padding-inline: 7px;
-  color: var(--fg-2); font-size: var(--fs-md); font-weight: 560;
-  border-block-end: 2px solid transparent;
-  transition: color var(--dur-fast), border-color var(--dur-fast);
+  min-height: 34px; white-space: nowrap; padding-inline: clamp(9px,1.2vw,20px);
+  color: var(--fg-2); font-size: var(--fs-sm); font-weight: 560; border-radius: var(--radius-sm);
+  transition: color var(--dur-fast), background-color var(--dur-fast), box-shadow var(--dur-fast);
 }
 .install__tab:hover { color: var(--fg-0); }
-.install__tab.is-active { color: var(--accent); border-color: currentColor; }
+.install__tab.is-active { color: var(--accent); background: var(--bg-1); box-shadow: var(--cast); }
 .install__content .install__pane:not(.mkt) > .field {
   padding: clamp(22px, 2.6vw, 38px);
   border: 1px solid var(--border); border-radius: var(--radius-lg); gap: 18px;
-  background: linear-gradient(110deg, var(--bg-1) 45%, color-mix(in srgb, var(--selection) 60%, var(--bg-1)));
+  background: color-mix(in srgb, var(--bg-1) 95%, transparent); box-shadow: var(--panel-shadow);
 }
 .install__content .install__pane > .field .field__label, .install__guide h2 {
   font: 650 20px/1.4 var(--font-editorial);
@@ -185,10 +37,10 @@
 .install__content .field__row > .input { padding-inline: 15px; background: var(--bg-1); }
 .install__guide { padding-block: clamp(13px,2vh,28px); }
 .install__guide dl { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,216px),1fr)); gap: 16px; margin: 18px 0 0; }
-.install__guide dl > div { padding: 17px 2px; border-block-start: 1px solid var(--border); }
+.install__guide dl > div { padding: 20px; border: 1px solid var(--border-soft); border-radius: var(--radius-lg); background: var(--bg-1); box-shadow: var(--cast); }
 .install__guide dt { font-weight: 650; display: flex; gap: 10px; align-items: center; margin-bottom: 10px; }
 .install__guide dt svg { color: var(--accent); }
-.install__guide dd { margin: 0; color: var(--fg-2); font: 13px/1.9 var(--font-mono); user-select: text; }
+.install__guide dd { margin: 0; color: var(--fg-2); font: 13px/1.9 var(--font-mono); user-select: text; overflow-wrap: anywhere; }
 .install__body {
   flex: 1 1 auto;
   min-width: 0;
@@ -403,41 +255,15 @@
   max-height: 88vh;
   width: 560px;
   max-width: 100%;
-  background: var(--bg-2);
-  border: 1px solid var(--border-strong);
+  background: var(--bg-1);
+  border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-2);
   overflow: hidden;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  :root:not([data-motion="off"], [data-motion="reduced"]) .dialog--confirm {
-    animation: confirm-enter var(--dur-base) var(--ease-out);
-  }
-}
-
-@keyframes confirm-enter {
-  from { opacity: 0; transform: translateY(var(--travel-reveal)); }
-  to { opacity: 1; transform: none; }
-}
-
-.dialog--confirm {
-  width: 452px;
-}
-
-/*
- * 设置面板要能「边改边看」。
- *
- * 整屏压暗会把用户刚改的东西一起压掉 —— 他把侧栏调宽、把玻璃调糊，然后隔着 0.62 的
- * 黑纱去看，观感差异全被吃掉，于是结论是「改了没反应」。这一层只留一半深度：
- * 侧栏和壁纸就在对话框旁边，看得见才算实时预览。
- *
- * 用 :has() 而不是给 TSX 加 modifier 类 —— 这类「只影响一层遮罩」的差异不该
- * 反过来污染组件结构。
- */
-.overlay:has(> .dialog--settings) {
-  background: color-mix(in srgb, var(--scrim) 45%, transparent);
-}
+.dialog--confirm { width: 480px; }
+.overlay:has(> .dialog--settings) { background: color-mix(in srgb,var(--scrim) 75%,transparent); }
 
 .dialog--danger {
   border-color: var(--danger-line);
@@ -526,88 +352,6 @@
 
 .settings__group .section-title {
   margin-bottom: 0;
-}
-
-/* =========================== 设置分类导航 ===========================
- * 2026-11（用户原话：「设置页做一下分类，比如说 主题等等」）。
- * 原来 AppearanceSettings + 环境 + 行为 + 清单 + 危险区整条平铺在 dialog__body 里，
- * 滚到行为那段要跨过整个外观区 —— 现在左侧竖排四类导航，右侧只渲染当前类。 */
-
-.dialog--settings {
-  width: 780px; /* 左导航 128px + 右内容 640px 左右，比原来宽一截 */
-  /* 2026-11-03：钉死高度（用户原话「在设置里面切页面就自动变大小，能不能固定一下」）。
-     原来只有 max-height: 88vh —— 高度由内容撑，从「外观」（一大页）切到
-     「常规」（一小页）时整个对话框塌一下又弹一下。钉死之后 dialog__body(flex:1)
-     → settings__layout(flex:1) → settings__pane(自己滚) 自动接管剩余高度，内容矮也不缩。 */
-  height: min(660px, 88vh);
-}
-
-.settings__layout {
-  display: flex;
-  gap: var(--space-4);
-  min-height: 0;
-  flex: 1 1 auto;
-  /* 内容区自己滚：外层 dialog__body 只留纵向 padding，不再整条滚动 */
-  overflow: hidden;
-}
-
-.settings__nav {
-  flex: 0 0 128px;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  padding-top: 2px;
-}
-
-.settings__nav-item {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border: none;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--fg-1);
-  font-size: var(--fs-sm);
-  text-align: left;
-  cursor: pointer;
-  min-width: 0;
-}
-
-.settings__nav-item:hover {
-  background: color-mix(in srgb, var(--fg-3) 12%, transparent);
-  color: var(--fg-0);
-}
-
-.settings__nav-item:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
-.settings__nav-item.is-active {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.settings__nav-meta {
-  margin-top: auto;
-  padding: var(--space-2) var(--space-3);
-  font-size: var(--fs-xxs);
-  color: var(--fg-3);
-  line-height: 1.5;
-}
-
-.settings__pane {
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  /* 右侧自己留右 padding，左边贴近导航即可 */
-  padding-right: var(--space-1);
 }
 
 /* 危险区这类「同大类里的子分组」：比 settings__group 更收敛（小一点的标题间距 +

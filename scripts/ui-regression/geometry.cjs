@@ -8,7 +8,6 @@ const { chromium } = require(process.env.PLAYWRIGHT_PATH || 'playwright')
 const path = require('node:path')
 const fs = require('node:fs')
 const assert = require('node:assert/strict')
-const { pathToFileURL } = require('node:url')
 const names = require('./cards.cjs').map(x => x[0])
 const archive = names[1]
 const target = path.resolve(process.argv[2] || 'preview.html')
@@ -97,8 +96,14 @@ async function run(){
     page.setDefaultTimeout(5000)
     const errors = [], cases = []
     page.on('pageerror', e=>errors.push(e.message))
-    await page.route(/^https?:/,route=>{ errors.push('External request'); return route.abort() })
-    const file = pathToFileURL(target).href
+    const file = 'http://localhost/preview'
+    await page.route('**/*', route => {
+      if (route.request().resourceType() === 'document' && route.request().url().startsWith(file+'?')) {
+        return route.fulfill({ path:target })
+      }
+      errors.push('External request')
+      return route.abort()
+    })
     for (const theme of ['light','dark']) {
       await page.setViewportSize({width:1320,height:866})
       await page.goto(file+'?theme='+theme+'&reference')

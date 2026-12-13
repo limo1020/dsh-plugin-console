@@ -52,6 +52,7 @@ export const MAX_OP_TARGETS = 500
 
 /** 请求-响应型通道（ipcRenderer.invoke） */
 export const CH = {
+  activityClear: 'api:activity-clear',
   activityList: 'api:activity-list',
   startupPickEvidence: 'api:startup-pick-evidence',
   startupReview: 'api:startup-review',
@@ -118,6 +119,7 @@ export const CH = {
   windowMinimize: 'win:minimize',
   windowToggleMaximize: 'win:toggle-maximize',
   windowClose: 'win:close',
+  performanceSample: 'win:performance-sample',
   windowState: 'win:state'
 } as const
 
@@ -160,6 +162,7 @@ export interface ToastPayload {
 
 /** preload 注入到 window 上的对象形状 */
 export interface DshConsoleApi {
+  activityClear(): Promise<void>
   activityList(): Promise<ActivityEntry[]>
   startupPickEvidence(profile: string): Promise<StartupEvidence | null>
   startupReview(profile: string): Promise<StartupReview>
@@ -335,6 +338,7 @@ export interface DshConsoleApi {
   windowMinimize(): Promise<void>
   windowToggleMaximize(): Promise<boolean>
   windowClose(): Promise<void>
+  performanceSample(): Promise<{ cpu: number; workingSetKiB: number } | null>
   windowState(): Promise<WindowState>
 
   onOpProgress(cb: (progress: OpProgress) => void): () => void

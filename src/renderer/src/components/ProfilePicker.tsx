@@ -24,7 +24,7 @@ export function ProfilePicker({ profileRef }: { profileRef: Ref<ProfilePickerHan
   const canonicalPair = state.profiles.length === 2
     && profiles.every(({ name }) => state.profiles.some((entry) => entry.name === name))
     && (activeProfile === 'desktop' || activeProfile === 'web')
-  const disabled = state.profiles.length === 0 || !!(state.op || state.check?.running)
+  const disabled = state.profiles.length === 0 || !!(state.op || state.checking)
 
   const placeMenu = (panel: HTMLDivElement) => {
     const box = trigger.current?.getBoundingClientRect()

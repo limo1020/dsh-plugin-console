@@ -5,11 +5,14 @@ import './styles/tokens.css'
 import './styles/base.css'
 import './styles/components.css'
 import './styles/workspace.css'
-import './styles/native-workbench.css'
+import './styles/library.css'
 import { App } from './App'
 
 const container = document.getElementById('root')
-const initialTheme = new URLSearchParams(window.location.search).get('theme')
+const params = new URLSearchParams(location.search)
+const initialTheme = params.get('theme')
+const motion = params.get('motion')
+if (motion === 'off' || motion === 'reduced') document.documentElement.dataset.motion = motion
 if (initialTheme === 'light' || initialTheme === 'dark') document.documentElement.dataset.theme = initialTheme
 
 if (!container) {

@@ -75,3 +75,17 @@ test('unmounting the last active consumer aborts work and leaves it eligible to 
   assert.equal(await first, null)
   assert.equal(await pool('shared', async () => 'new icon', two.signal, true), 'new icon')
 })
+
+test('market icons reuse a successful URL synchronously and expire temporary failures', async t => {
+  t.mock.timers.enable({apis: ['Date'], now: 1})
+  const pool = createMarketProbePool(1, 4)
+  const signal = new AbortController().signal
+  await pool('entry', async () => null, signal, false)
+  assert.equal(pool.peek('entry'), null)
+  t.mock.timers.tick(60_001)
+  assert.equal(pool.peek('entry'), undefined)
+  await pool('entry', async () => 'icon', signal, false)
+  assert.equal(pool.peek('entry'), 'icon')
+  pool.forget('entry')
+  assert.equal(pool.peek('entry'), undefined)
+})

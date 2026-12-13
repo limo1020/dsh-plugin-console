@@ -83,6 +83,7 @@ function changeLabel(before: PluginRecord | undefined, after: PluginRecord | und
   if (before.version !== after.version) return `${before.version ?? '版本未知'} → ${after.version ?? '版本未知'}`
   if (before.spec !== after.spec || before.path !== after.path ||
       before.sourceKind !== after.sourceKind || before.remoteGitUrl !== after.remoteGitUrl) return '来源变化'
+  if (before.removable !== after.removable || before.builtin !== after.builtin) return '管理权限变化'
   if (before.inBundles !== after.inBundles || before.bundleIndex !== after.bundleIndex ||
       before.disabled !== after.disabled || before.disabledInPatch !== after.disabledInPatch) return '加载状态变化'
   if (Boolean(before.updateHeld) !== Boolean(after.updateHeld)) return '更新锁定变化'
@@ -104,7 +105,7 @@ export function reconcileForegroundInventory(before: readonly PluginRecord[], af
   })
   for (const row of old.values()) changed.set(row.name, '移除')
   const ids = new Set(plugins.map((row) => row.id))
-  const remaining = new Set(plugins.map((row) => row.name))
+  const remaining = new Set(plugins.filter(row => row.removable !== false).map(row => row.name))
   return {
     plugins,
     changed,

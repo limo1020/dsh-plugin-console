@@ -259,24 +259,7 @@
 
 /* ---------------- 预览层（整窗灯箱） ---------------- */
 
-/* 为什么改回整窗灯箱（原来那版是「严格盖在详情面板上」）：
- *
- * 原来是「量宿主面板的矩形，再把这四个数当内联坐标写到 fixed 层上」。它有三个问题，
- * 前两个是设计问题、第三个是致命的：
- *
- *   1. 量的是 `closest('.detail')`。市场 tab 的详情外壳不是 .detail（它用的是
- *      MarketTab 自己的 .mkt__overlay / .mkt__sheet），于是 closest 落空、退化成量
- *      .gal 自己那一小块 —— 实测预览层只有 653x243，图被压成 173x97。
- *   2. 就算量准了也没意义：详情栏约 400px 宽、市场 sheet 上限 720px 宽，
- *      1440x810 的截图放进去仍然是缩略图大小。图集是看图的，放大必须比原位置大得多，
- *      否则「点开」这个动作本身没有收益。
- *   3. position:fixed 的包含块会被带 backdrop-filter / transform 的祖先抢走，
- *      而市场挂在 .app__main.shell-main 里（glass.css:1287 的 backdrop-filter +
- *      1290 的 overflow:hidden）。所以组件那边把这一层 portal 到了 document.body，
- *      这里的 inset:0 才真的等于整窗。
- *
- * 现在这块不再需要任何「覆盖内联坐标」的 !important 补丁，也不再依赖宿主是什么类名：
- * 灯箱只认窗口，读图控件（计数 / 上一张 / 下一张 / 关闭）随宽高自适应。 */
+/* 渲染到 document.body，避免被详情侧栏的滚动容器裁切。 */
 .gal-preview {
   position: fixed;
   inset: 0;
