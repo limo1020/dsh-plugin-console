@@ -30,6 +30,8 @@ jobs:
         run: node node_modules/electron/install.js
       - run: pnpm check
       - run: pnpm dist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Upload installer to release
         shell: pwsh
         env:
