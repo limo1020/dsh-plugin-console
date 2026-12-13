@@ -1,3 +1,5 @@
+import { createTaskProgress } from './task-progress'
+import { transitionView } from './motion'
 /**
  * store.ts —— 全局状态：React context + useReducer，外面包一层 async actions。
  *
@@ -20,7 +22,7 @@ import {
   type ReactNode
 } from 'react'
 
-import { api, toMessage } from '../api'
+import { api, isDemo, toMessage } from '../api'
 import { createDshAction } from './dsh-action'
 import { supportsFailureDiagnosis } from './failure-diagnosis'
 import type { previewUpdateRows } from './update-feedback'
@@ -31,7 +33,7 @@ import { readUpdateReminders, reminderRows } from './update-reminders'
 import { markStartup } from './startup-timings'
 import { declaredDisableImpact, disableImpactNotice } from './disable-impact'
 import {
-  DEFAULT_PLUGIN_VIEW, isLocalPluginSource, localPreferencesStorage, readPluginView, savePluginView,
+  DEFAULT_PLUGIN_VIEW, createLibraryIndex, localPreferencesStorage, readPluginView, savePluginView,
   type FilterKey, type PluginViewPreferences
 } from './plugin-view-preferences'
 import {
@@ -50,15 +52,12 @@ import type {
   InstallPreview,
   ManifestExportResult,
   ManifestPreview,
-  OpKind,
-  OpProgress,
   OpRequest,
   OpResult,
   PluginRecord,
   PluginUpdateOutcome,
   ProfileSummary,
   RuntimeInfo,
-  UpdateCheckProgress,
   UpdateKind
 } from '../../../shared/types'
 
@@ -89,7 +88,7 @@ export interface FilterMeta {
 }
 
 export const FILTERS: FilterMeta[] = [
-  { key: 'all', label: '全部', hint: '当前 profile 的全部依赖' },
+  { key: 'all', label: '全部', hint: '当前配置的全部依赖' },
   { key: 'updatable', label: '可更新', hint: '远端有新版本 / 新提交' },
   { key: 'disabled', label: '已停用', hint: '在依赖里，但被移出了 bundles' },
   { key: 'thirdparty', label: '第三方', hint: '非 @deepseek-ai 官方包' },
@@ -97,9 +96,6 @@ export const FILTERS: FilterMeta[] = [
   { key: 'builtin', label: '官方内置', hint: '随 runtime 发布的官方层' }
 ]
 
-/* 日志也是 view：用户原话「日志为什么点开之后还是在已安装，而不是显示日志呢」——
- * 底部抽屉永远盖不住主区，侧栏点「运行日志」就必须把主区换成日志。
- * 与抽屉的另一个区别：view 是互斥的目的地，抽屉是「叠在别人身上的一块」。 */
 export type ViewKey = 'plugins' | 'install' | 'market' | 'logs' | 'fonts' | 'compare'
 
 export type ToastLevel = 'info' | 'success' | 'warn' | 'error'
@@ -163,31 +159,8 @@ export interface InstallConfirmHint {
   alreadyInstalled?: string | null
 }
 
-export interface UpdateProgressView {
-  profile: string
-  done: number
-  total: number
-  name: string
-  ok: number
-  error: number
-  skipped: number
-  finished: boolean
-}
-
 export interface OpRunState {
-  /** 收到主进程分配的操作 ID 前为 null。 */
   opId: string | null
-  kind: OpKind | null
-  label: string
-  startedAt: number
-  progress?: OpProgress
-}
-
-export interface CheckState {
-  running: boolean
-  automatic: boolean
-  done: number
-  total: number
 }
 
 /**
@@ -251,8 +224,7 @@ export interface ConsoleState {
    */
   picks: string[]
 
-  check: CheckState | null
-  progress: UpdateProgressView | null
+  checking: boolean
   /**
    * 已查到的更新结论，按 PluginRecord.id 索引，与 plugins 分开放。
    * 分开的原因：plugins 是「主进程每次重读的清单」（会被整体替换），
@@ -288,8 +260,7 @@ const INITIAL_STATE: ConsoleState = {
   view: 'plugins',
   selectedId: null,
   picks: [],
-  check: null,
-  progress: null,
+  checking: false,
   updates: {},
   op: null,
   lastResult: null,
@@ -325,11 +296,9 @@ type Action =
   | { type: 'openPluginLibrary'; updatesOnly: boolean }
   | { type: 'select'; id: string | null }
   | { type: 'picks'; value: string[] }
-  | { type: 'checkStart'; total: number; automatic: boolean }
-  | { type: 'checkProgress'; value: UpdateCheckProgress }
-  | { type: 'checkDone' }
-  | { type: 'opStart'; value: OpRunState }
-  | { type: 'opProgress'; value: OpProgress }
+  | { type: 'checking'; value: boolean }
+  | { type: 'opStart' }
+  | { type: 'opId'; value: string }
   | { type: 'opEnd'; value: OpResult | null }
   | { type: 'confirm'; value: ConfirmRequest | null }
   | { type: 'confirmBusy'; value: boolean }
@@ -563,7 +532,10 @@ export function reducer(state: ConsoleState, action: Action): ConsoleState {
         if (state.filter === 'updatable') filter = 'updatable'
         else if (filter === 'updatable') filter = 'all'
       }
-      return { ...state, ...action.preferences, filter, activeProfile: action.name, selectedId: null, picks: [] }
+      return {
+        ...state, ...action.preferences, filter, activeProfile: action.name, selectedId: null, picks: [],
+        plugins: [], pluginsLoading: !!action.name, pluginsError: null, localInventoryIcons: false
+      }
     }
 
     case 'pluginsStart':
@@ -634,11 +606,10 @@ export function reducer(state: ConsoleState, action: Action): ConsoleState {
       return { ...state, deepBusy: action.name }
 
     case 'search':
-      return { ...state, search: action.value }
+      return action.value === state.search ? state : { ...state, search: action.value }
 
     case 'filter':
-      /* 日志从抽屉改成 view 之后，抽屉不再挡筛选的高亮 —— 这里只剩纯筛选语义。 */
-      return { ...state, filter: action.value }
+      return action.value === state.filter ? state : { ...state, filter: action.value }
 
     case 'showBuiltin':
       return { ...state, showBuiltinLayer: action.value }
@@ -667,67 +638,21 @@ export function reducer(state: ConsoleState, action: Action): ConsoleState {
       return { ...state, picks: value }
     }
 
-    case 'checkStart':
-      return {
-        ...state,
-        check: { running: true, automatic: action.automatic, done: 0, total: action.total },
-        progress: {
-          profile: state.activeProfile ?? '',
-          done: 0,
-          total: action.total,
-          name: '',
-          ok: 0,
-          error: 0,
-          skipped: 0,
-          finished: false
-        }
-      }
-
-    case 'checkProgress': {
-      const p = action.value
-      if (state.activeProfile !== p.profile || !state.check?.running) return state
-      const prev = state.progress
-      const sameRun = prev && !prev.finished && prev.profile === p.profile
-      const ok = (sameRun ? prev.ok : 0) + (p.result === 'ok' ? 1 : 0)
-      const error = (sameRun ? prev.error : 0) + (p.result === 'error' ? 1 : 0)
-      const skipped = (sameRun ? prev.skipped : 0) + (p.result === 'skipped' ? 1 : 0)
-      return {
-        ...state,
-        check: { ...state.check, done: p.done, total: p.total },
-        progress: {
-          profile: p.profile,
-          done: p.done,
-          total: p.total,
-          name: p.name,
-          ok,
-          error,
-          skipped,
-          finished: p.total > 0 && p.done >= p.total
-        }
-      }
-    }
-
-    case 'checkDone':
-      return {
-        ...state,
-        check: state.check ? { ...state.check, running: false } : null,
-        progress: state.progress ? { ...state.progress, finished: true } : null
-      }
+    case 'checking':
+      return { ...state, checking: action.value }
 
     case 'opStart':
-      return { ...state, op: action.value, lastResult: null }
+      return { ...state, op: { opId: null }, lastResult: null }
 
-    case 'opProgress':
-      if (!state.op || (state.op.opId && state.op.opId !== action.value.opId)) return state
-      return { ...state, op: { ...state.op, opId: action.value.opId, progress: action.value } }
+    case 'opId':
+      return state.op ? { ...state, op: { opId: action.value } } : state
 
     case 'opEnd': {
       const result = action.value
       /* 装 / 卸 / 升级之后，针对那个包的结论确实过时了：以主进程的 changes 为准作废，
        * 这是唯一权威的「清单变了」信号（渲染层没有单独的事件通道）。 */
       const updates = result ? dropChangedUpdates(state.updates, result.changes) : state.updates
-      const otherOp = state.op?.opId && result && state.op.opId !== result.opId
-      return { ...state, op: otherOp ? state.op : null, lastResult: result ?? state.lastResult, updates }
+      return { ...state, op: null, lastResult: result ?? state.lastResult, updates }
     }
 
     case 'confirm':
@@ -759,73 +684,6 @@ export function reducer(state: ConsoleState, action: Action): ConsoleState {
 /* ------------------------------------------------------------------ *
  * 选择器 / 过滤器
  * ------------------------------------------------------------------ */
-
-export type FilterCounts = Record<FilterKey, number>
-
-/** 列表是否因为是「官方内置层」而被隐藏 */
-export function isLayerHidden(rec: PluginRecord, showBuiltinLayer: boolean): boolean {
-  return rec.builtin && !showBuiltinLayer
-}
-
-export function countFilters(plugins: PluginRecord[], showBuiltinLayer: boolean): FilterCounts {
-  const counts: FilterCounts = { all: 0, updatable: 0, disabled: 0, thirdparty: 0, builtin: 0, local: 0 }
-  for (const plugin of plugins) {
-    if (plugin.builtin) counts.builtin++
-    else counts.thirdparty++
-    if (isLayerHidden(plugin, showBuiltinLayer)) continue
-    counts.all++
-    if (plugin.updateAvailable) counts.updatable++
-    if (plugin.disabled || plugin.disabledInPatch) counts.disabled++
-    if (isLocalPluginSource(plugin.sourceKind)) counts.local++
-  }
-  return counts
-}
-
-function matchSearch(rec: PluginRecord, q: string): boolean {
-  if (!q) return true
-  if (rec.name.toLowerCase().includes(q)) return true
-  if (rec.description && rec.description.toLowerCase().includes(q)) return true
-  return rec.keywords.some((k) => k.toLowerCase().includes(q))
-}
-
-function matchFilter(rec: PluginRecord, filter: FilterKey): boolean {
-  switch (filter) {
-    case 'updatable':
-      return rec.updateAvailable
-    case 'disabled':
-      return rec.disabled || rec.disabledInPatch
-    case 'thirdparty':
-      return !rec.builtin
-    case 'builtin':
-      return rec.builtin
-    case 'local':
-      return isLocalPluginSource(rec.sourceKind)
-    case 'all':
-    default:
-      return true
-  }
-}
-
-/** 列表排序：可更新优先 → 正常在前 → 名字升序 */
-export function sortPlugins(list: PluginRecord[]): PluginRecord[] {
-  return [...list].sort((a, b) => {
-    if (a.updateAvailable !== b.updateAvailable) return a.updateAvailable ? -1 : 1
-    if (a.disabled !== b.disabled) return a.disabled ? 1 : -1
-    return a.name.localeCompare(b.name)
-  })
-}
-
-export function filterPlugins(
-  plugins: PluginRecord[],
-  opts: { search: string; filter: FilterKey; showBuiltinLayer: boolean }
-): PluginRecord[] {
-  const base =
-    opts.filter === 'builtin'
-      ? plugins.filter((p) => p.builtin)
-      : plugins.filter((p) => !isLayerHidden(p, opts.showBuiltinLayer))
-  const q = opts.search.trim().toLowerCase()
-  return sortPlugins(base.filter((p) => matchFilter(p, opts.filter) && matchSearch(p, q)))
-}
 
 /** 「更新失败」徽章用：检查过但失败了 */
 export function hasUpdateError(rec: PluginRecord): boolean {
@@ -861,18 +719,10 @@ export interface ConsoleActions {
   updateAll: () => Promise<void>
   /** 批量更新「勾选的那批」（目标来自 state.picks，与确认弹窗里列出的完全一致） */
   updateSelected: () => Promise<void>
-  /**
-   * 批量停用 / 启用 / 卸载勾选的那批（2026-11-03：用户原话「还要支持多选删除，停用等」）。
-   *
-   * 勾选池放宽到「已装 + 可卸载」之后，勾选不再只服务于更新 —— 这三个走
-   * 渲染层串行循环（每个包一次单件 op），不新造主进程批量 kind：
-   * 停用 / 启用本来就不走 pnpm（只摘 bundles + 记自己的 state），循环零成本；
-   * 卸载每条一条 pnpm remove，官方通道的备份 / 快照 / 回滚护栏一条不缺。
-   */
+  /** 串行调用单项操作，让每一次卸载都保留备份和回滚检查。 */
   disableSelected: () => Promise<void>
   enableSelected: () => Promise<void>
   uninstallSelected: () => Promise<void>
-  /** 勾选 / 取消勾选一个包（只对 isUpdateTarget 的行有意义） */
   togglePick: (name: string) => void
   /** 整体替换勾选集合：表头三态（全选 / 清空）用 */
   setPicks: (names: string[]) => void
@@ -929,10 +779,11 @@ export interface ConsoleActions {
 
 export interface ConsoleContextValue {
   state: ConsoleState
+  task: ReturnType<typeof createTaskProgress>
   actions: ConsoleActions
   /** 过滤后的可见列表（PluginList 与空态判断共用） */
   visible: PluginRecord[]
-  counts: FilterCounts
+  counts: Record<FilterKey, number>
   settings: AppSettings
 }
 
@@ -961,6 +812,8 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const regularLoad = useRef<number | null>(null)
   const lastLoadedProfile = useRef<string | null>(null)
   const envLoadSeq = useRef(0)
+  const task = useMemo(createTaskProgress, [])
+  useEffect(() => task.reset, [task])
   const runningOp = useRef(false)
   const restartingDsh = useRef(false)
   const installQueue = useMemo(createLocalInstallQueue, [])
@@ -1119,12 +972,11 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  const refreshEnv = useCallback(async () => {
+  const refreshEnv = useCallback(async (defaultProfile?: string | null) => {
     const seq = ++envLoadSeq.current
     const selection = profileSelectSeq.current
     try {
-      const runtime = await api().runtimeInfo()
-      const profiles = await api().profiles()
+      const [runtime, profiles] = await Promise.all([api().runtimeInfo(), api().profiles()])
       if (seq !== envLoadSeq.current) return
       dispatch({ type: 'runtime', value: runtime })
       dispatch({ type: 'profiles', value: profiles })
@@ -1132,7 +984,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       if (selection !== profileSelectSeq.current) return
 
       const current = stateRef.current.activeProfile
-      const preferred = stateRef.current.settings?.defaultProfile ?? null
+      const preferred = defaultProfile ?? stateRef.current.settings?.defaultProfile ?? null
       const pick =
         (current && profiles.some((p) => p.name === current) ? current : null) ??
         (preferred && profiles.some((p) => p.name === preferred) ? preferred : null) ??
@@ -1168,10 +1020,6 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
 
   const reloadAll = useCallback(
     async (opts?: { silent?: boolean }) => {
-      /* 这里以前只 refreshEnv（环境 + 插件列表），于是外观类操作全成了哑炮：
-       * themeApply 是「写进主进程的设置、再由渲染层读 state.settings 渲染」，
-       * settings 不重读，界面就一动不动 —— 用户点了主题卡，只看到一句
-       * 「已刷新 · 环境与插件列表已重新拉取」，而配色根本没换。设置必须跟着一起重读。 */
       try {
         const settings = await api().settingsGet()
         dispatch({ type: 'settings', value: settings })
@@ -1201,7 +1049,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
         const settings = await api().settingsGet()
         if (!alive) return
         dispatch({ type: 'settings', value: settings })
-        await refreshEnv()
+        await refreshEnv(settings.defaultProfile)
       } catch (err) {
         if (alive) dispatch({ type: 'fatal', message: toMessage(err) })
       }
@@ -1216,62 +1064,10 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     if (typeof window === 'undefined' || !window.dsh) return undefined
     const d = window.dsh
 
-    const offOpProgress = d.onOpProgress((progress) => {
-      dispatch({ type: 'opProgress', value: progress })
+    const offOpProgress = d.onOpProgress(step => {
+      if (task.operation(step)) dispatch({ type: 'opId', value: step.opId })
     })
-
-    const offDone = d.onOpDone((result) => {
-      dispatch({ type: 'opEnd', value: result })
-
-      /* 清单批量安装失败时走折叠文案：toast 的 detail 只有 68px 高、又不保留换行
-       * （components.css 的 .toast__detail），所以这里要的是那一句话，明细留给弹窗。 */
-      const partial = !result.ok && result.partial === true
-      const headline = result.ok ? result.message : manifestFailureHeadline(result) ?? result.message
-      toast(
-        result.ok ? 'success' : partial ? 'warn' : 'error',
-        result.ok ? '操作完成' : partial ? '部分完成' : '操作失败',
-        headline
-      )
-
-      /* 失败如果压根不是插件的问题、而是 DSH 环境没定下来，只说原因没用 ——
-       * 用户要的是一个能点的地方。toast 是纯展示、没有动作位（而 Toasts 组件不在
-       * 本次允许改动的清单里），所以这里补一个确认框：确认键就是那条出路。 */
-      if (isEnvFailure(result)) {
-        requestConfirm({
-          title: '这次操作没跑起来：DSH 运行时没找到',
-          message: manifestFailureDetail(result) ?? result.message,
-          operationFailure: supportsFailureDiagnosis(result.kind) ? result : undefined,
-          bullets: [
-            '插件台要靠 .dsh 里那套 node / pnpm 去装包，这两个没定位到，pnpm 根本没启动。',
-            '要指给它的是 DSH_HOME（通常是 C:\\Users\\<你的用户名>\\.dsh），不是 DSH 桌面端装在哪。',
-            '所以这次什么都没改：依赖、bundles、node_modules 都还是原样，可以放心重试。'
-          ],
-          confirmLabel: '去设置里指定 DSH_HOME',
-          cancelLabel: '知道了',
-          onConfirm: () => {
-            /* 先开面板再发聚焦信号：信号是同步派发的，设置面板此刻已经挂载
-             * （它只是 return null），会先把意图记下，等面板真的打开再滚过去。 */
-            dispatch({ type: 'settingsOpen', value: true })
-            requestEnvFocus()
-          }
-        })
-      } else if (!result.ok && (result.kind === 'install' || result.kind === 'install-manifest')) {
-        requestConfirm({
-          title: partial ? '安装部分完成' : '安装未完成',
-          message: manifestFailureDetail(result) ?? result.message,
-          operationFailure: result,
-          confirmLabel: '知道了',
-          closeOnly: true
-        })
-      }
-
-      const profile = stateRef.current.activeProfile
-      if (profile) void loadPlugins(profile)
-    })
-
-    const offProgress = d.onUpdateProgress((p) => {
-      dispatch({ type: 'checkProgress', value: p })
-    })
+    const offProgress = d.onUpdateProgress(task.check)
 
     const offToast = d.onToast((t) => {
       const level: ToastLevel = t.level === 'info' ? 'info' : t.level
@@ -1293,12 +1089,11 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
 
     return () => {
       offOpProgress()
-      offDone()
       offProgress()
       offToast()
       offEnv()
     }
-  }, [loadPlugins, reloadAll, toast])
+  }, [loadPlugins, reloadAll, task, toast])
 
   /* ----------------------------- profile / 更新检查 ----------------------------- */
 
@@ -1308,15 +1103,14 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       lastLoadedProfile.current = null
       pluginLoadSeq.current++
       dispatch({ type: 'activeProfile', name, preferences: readPluginView(localPreferencesStorage(), name) })
-      dispatch({ type: 'select', id: null })
-      dispatch({ type: 'plugins', value: [] })
+      const inventory = loadPlugins(name)
       try {
         const next = await api().settingsSet({ defaultProfile: name })
         if (selection === profileSelectSeq.current) dispatch({ type: 'settings', value: next })
       } catch (err) {
         if (selection === profileSelectSeq.current) toast('warn', '默认 profile 没存住', toMessage(err))
       }
-      if (selection === profileSelectSeq.current) await loadPlugins(name)
+      await inventory
     },
     [loadPlugins, toast]
   )
@@ -1333,7 +1127,8 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       if (!names) startupCheckStarted.current = true
       checkingUpdates.current = true
       const generation = mutationSeq.current
-      dispatch({ type: 'checkStart', total: names?.length ?? plugins.length, automatic })
+      task.startCheck(profile, names?.length ?? plugins.length, automatic)
+      dispatch({ type: 'checking', value: true })
       if (automatic) markStartup('remoteStart')
       try {
         const map = await api().checkUpdates(profile, names)
@@ -1341,11 +1136,15 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
           throw new Error('更新检查返回格式不正确')
         }
         if (generation !== mutationSeq.current || profile !== stateRef.current.activeProfile) {
+          task.finish('check')
           if (automatic) startupCheckStarted.current = false
           return
         }
-        dispatch({ type: 'updatesChecked', value: map })
         const patched = Object.values(map)
+        if (!patched.length && (names?.length ?? plugins.length)) throw new Error('没有收到检查结果，请刷新插件列表后重试')
+        dispatch({ type: 'updatesChecked', value: map })
+        const failed = patched.filter(hasUpdateError).length
+        task.finish('check', failed ? 'warning' : 'success')
         if (automatic) {
           const live = new Map(stateRef.current.plugins.map((plugin) => [plugin.id, plugin]))
           const candidates = patched.flatMap((plugin) => {
@@ -1361,7 +1160,6 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
           }
           return
         }
-        const failed = patched.filter(hasUpdateError).length
         const updatable = patched.filter((p) => p.updateAvailable).length
         if (failed > 0) {
           toast('warn', `更新检查完成，${failed} 个包查询失败`, '失败原因可在插件详情和运行日志中查看')
@@ -1369,39 +1167,87 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
           toast('success', `更新检查完成`, `${updatable} 个可更新 / 共 ${patched.length} 个`)
         }
       } catch (err) {
+        task.finish('check', 'error')
         if (!automatic) toast('error', '检查更新失败', toMessage(err))
       } finally {
         if (automatic) markStartup('remoteDone')
         checkingUpdates.current = false
-        dispatch({ type: 'checkDone' })
+        dispatch({ type: 'checking', value: false })
       }
     },
-    [toast]
+    [task, toast]
   )
 
   const startupCheckReady = state.ready && !!state.activeProfile &&
-    !state.pluginsLoading && !state.check?.running && !state.op &&
+    !state.pluginsLoading && !state.checking && !state.op &&
     state.plugins.some((plugin) => plugin.profile === state.activeProfile && plugin.installed)
   useEffect(() => {
-    if (!startupCheckReady || startupCheckStarted.current) return
+    if (isDemo || !startupCheckReady || startupCheckStarted.current) return
     const timer = window.setTimeout(() => void checkUpdates(undefined, true), 1200)
     return () => window.clearTimeout(timer)
   }, [startupCheckReady, state.activeProfile, checkUpdates])
 
   /* ----------------------------- 操作 ----------------------------- */
 
+  // The invocation resolves exactly once, even if a progress event is missed.
+  const completeOp = useCallback((result: OpResult) => {
+    dispatch({ type: 'opEnd', value: result })
+
+    const partial = !result.ok && result.partial === true
+    const headline = result.ok ? result.message : manifestFailureHeadline(result) ?? result.message
+    toast(
+      result.ok ? 'success' : partial ? 'warn' : 'error',
+      result.ok ? '操作完成' : partial ? '部分完成' : '操作失败',
+      headline
+    )
+
+    if (isEnvFailure(result)) {
+      requestConfirm({
+        title: '这次操作没跑起来：DSH 运行时没找到',
+        message: manifestFailureDetail(result) ?? result.message,
+        operationFailure: supportsFailureDiagnosis(result.kind) ? result : undefined,
+        bullets: [
+          '插件台要靠 .dsh 里那套 node / pnpm 去装包，这两个没定位到，pnpm 根本没启动。',
+          '要指给它的是 DSH_HOME（通常是 C:\\Users\\<你的用户名>\\.dsh），不是 DSH 桌面端装在哪。',
+          '所以这次什么都没改：依赖、bundles、node_modules 都还是原样，可以放心重试。'
+        ],
+        confirmLabel: '去设置里指定 DSH_HOME',
+        cancelLabel: '知道了',
+        onConfirm: () => {
+          /* 先开面板再发聚焦信号：信号是同步派发的，设置面板此刻已经挂载
+           * （它只是 return null），会先把意图记下，等面板真的打开再滚过去。 */
+          dispatch({ type: 'settingsOpen', value: true })
+          requestEnvFocus()
+        }
+      })
+    } else if (!result.ok && (result.kind === 'install' || result.kind === 'install-manifest')) {
+      requestConfirm({
+        title: partial ? '安装部分完成' : '安装未完成',
+        message: manifestFailureDetail(result) ?? result.message,
+        operationFailure: result,
+        confirmLabel: '知道了',
+        closeOnly: true
+      })
+    }
+
+    const profile = stateRef.current.activeProfile
+    if (profile) void loadPlugins(profile)
+  }, [loadPlugins, requestConfirm, toast])
+
   const runOp = useCallback(
     async (req: OpRequest, label: string): Promise<OpResult | null> => {
       if (runningOp.current) return null
       runningOp.current = true
       mutationSeq.current += 1
-      dispatch({
-        type: 'opStart',
-        value: { opId: null, kind: req.kind, label, startedAt: Date.now() }
-      })
+      task.startOp(label)
+      dispatch({ type: 'opStart' })
       try {
-        return await api().runOp(req)
+        const result = await api().runOp(req)
+        task.finish('op', result.ok ? 'success' : result.partial ? 'warning' : 'error')
+        completeOp(result)
+        return result
       } catch (err) {
+        task.finish('op', 'error')
         const message = toMessage(err)
         dispatch({ type: 'opEnd', value: null })
         toast('error', `${label} 失败`, message)
@@ -1410,7 +1256,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
         runningOp.current = false
       }
     },
-    [toast]
+    [completeOp, task, toast]
   )
 
   const { updateOne, updateAll, updateSelected, rollbackOne, toggleUpdateHold } = useMemo(() => createPluginUpdateActions({
@@ -1825,8 +1671,12 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     async (patch: Partial<AppSettings>) => {
       try {
         const next = await api().settingsSet(patch)
-        dispatch({ type: 'settings', value: next })
-        toast('success', '设置已保存')
+        if (patch.appearanceMode && patch.appearanceMode !== stateRef.current.settings?.appearanceMode) {
+          transitionView('theme', () => dispatch({ type: 'settings', value: next }))
+        } else {
+          dispatch({ type: 'settings', value: next })
+          toast('success', '设置已保存')
+        }
         return true
       } catch (err) {
         toast('error', '保存设置失败', toMessage(err))
@@ -1836,7 +1686,17 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     [toast]
   )
 
-  const select = useCallback((id: string | null) => dispatch({ type: 'select', id }), [])
+  const select = useCallback((id: string | null) => {
+    const current = stateRef.current
+    if (id === current.selectedId) return
+    const commit = () => {
+      if (!id || (stateRef.current.view === 'plugins' && stateRef.current.plugins.some(p => p.id === id))) {
+        dispatch({ type: 'select', id })
+      }
+    }
+    if (current.selectedId && id) commit()
+    else transitionView(id ? 'inspect' : 'dismiss', commit)
+  }, [])
 
   const actions = useMemo<ConsoleActions>(
     () => ({
@@ -1936,30 +1796,21 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     ]
   )
 
-  const visible = useMemo(
-    () =>
-      filterPlugins(state.plugins, {
-        search: state.search,
-        filter: state.filter,
-        showBuiltinLayer: state.showBuiltinLayer
-      }),
-    [state.plugins, state.search, state.filter, state.showBuiltinLayer]
-  )
-
-  const counts = useMemo(
-    () => countFilters(state.plugins, state.showBuiltinLayer),
-    [state.plugins, state.showBuiltinLayer]
-  )
+  const library = useMemo(() => createLibraryIndex(state.plugins, state.showBuiltinLayer),
+    [state.plugins, state.showBuiltinLayer])
+  const visible = useMemo(() => library.search(state.filter, state.search), [library, state.filter, state.search])
+  const counts = library.counts
 
   const value = useMemo<ConsoleContextValue>(
     () => ({
       state,
+      task,
       actions,
       visible,
       counts,
       settings: state.settings ?? FALLBACK_SETTINGS
     }),
-    [state, actions, visible, counts]
+    [state, task, actions, visible, counts]
   )
 
   // 本文件是 .ts（不能写 JSX），所以 Provider 用 createElement 挂

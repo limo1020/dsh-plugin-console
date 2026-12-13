@@ -1,38 +1,225 @@
-/* One moving marker and one incoming surface, never a per-row cascade.
-   Fixed overlays must not live underneath a transformed route. */
+/* Use compositor transforms for moving elements and keep overlays outside
+   animated route containers, so fixed dialogs always use the viewport. */
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-motion="off"], [data-motion="reduced"]) {
-    --spring: cubic-bezier(.23,1.18,.38,1);
-    .native-nav__marker { transition: top 290ms var(--ease-out), left 270ms var(--ease-out), width 235ms var(--ease-out), height 235ms var(--ease-out); }
-    .native-nav__item svg, .library-updates svg { transition: transform 235ms var(--spring); }
-    .native-nav__item:hover svg { transform: translateY(-1px) scale(1.08); }
-    .native-nav__item:active svg { transform: scale(.86); }
-    .app__view, .install__content:not([hidden]), .fp__section { animation: page-arrive 235ms var(--ease-out); }
-    .library-dashboard { animation: label-arrive 275ms var(--ease-out); }
-    :is(.paper-install,.library-overview__actions .btn,.library-tools > .btn,.library-layout) {
-      transition: transform var(--dur-fast) var(--spring), background-color var(--dur-fast), color var(--dur-fast), border-color var(--dur-fast);
+  :root[data-motion="full"] {
+    --spring: cubic-bezier(.2,1.26,.38,1);
+
+    .dock { animation: dock-in 460ms var(--spring); }
+    .dock__pages::before { transition: transform 430ms var(--spring); }
+    .dock__item { transition: color 200ms; }
+    .dock__item svg { transition: transform 330ms var(--spring); }
+    @media (hover: hover) {
+      .dock__item:hover svg { transform: translateY(-4px) scale(1.22); }
+      .dock__item:is(:has(+ .dock__item:hover), :hover + .dock__item) svg { transform: translateY(-1px) scale(1.07); }
     }
-    :is(.paper-install,.library-overview__actions .btn,.library-tools > .btn,.library-layout):active:not(:disabled) { transform: scale(.975); }
-    .page-heading h1, .mkt__heading h1, .library-batch,
-    .settings__pane-title, .activity-event[open] .activity-detail { animation: label-arrive 235ms var(--ease-out); }
-    .workbench-sheet { animation: inspect 310ms var(--ease-out); }
-    .detail-enter { animation: label-arrive 230ms var(--ease-out); }
-    .native-check-meter circle { transition: stroke-dashoffset 125ms var(--ease-out); }
-    .library-updates:hover svg { transform: translateY(-2px); }
-    .app { transition: grid-template-columns 230ms var(--ease-out); }
-    .prow__open-hint { transition: transform 185ms var(--ease-out), opacity 145ms; transform: translateX(-4px); }
+    .dock__item:active svg { transform: scale(.85); transition-duration: 85ms; }
+    .dock__item b { animation: badge-in 350ms var(--spring); }
+    :is(.library-tabs,.install__tabs,.settings__nav,.activity-view-switch)::after { transition: left 320ms var(--ease-out), top 300ms var(--ease-out), width 320ms var(--spring); }
+    .library-header h1, .page-heading, .mkt__heading { animation: lift 330ms var(--ease-out); }
+    .library-summary, .library-actions, .install__tabs, .fp__tabs, .mkt__feature {
+      animation: lift 360ms 30ms var(--ease-out) backwards;
+    }
+    .library-collection { animation: fade-in 290ms 45ms ease-out backwards; }
+    .profile-compare__toolbar, .profile-compare__scroll, .activity-table, .activity-tools,
+    .mkt__bar, .mkt__vwrap, .fp__editor, .install__pane:not(.mkt) > .field, .install__guide {
+      animation: lift 380ms 55ms var(--ease-out) backwards;
+    }
+    .library-batch, .settings__pane-title, .activity-event[open] .activity-detail, .detail-enter,
+    .detail__section[open] > :not(summary), .fpick__pop, .runtime__panel:popover-open,
+    .library-loadmap__body { animation: lift 240ms var(--ease-out); }
+    .recovery-overview__body:popover-open { animation: sheet-in 280ms var(--ease-out); }
+    @supports not selector(:active-view-transition-type(inspect)) {
+      .workbench-sheet { animation: sheet-in 330ms var(--ease-out); }
+    }
+    .overlay { animation: fade-in 200ms ease-out; }
+    .dialog, .dsh-startup[open] { animation: sheet-in 330ms var(--ease-out); }
+    .library-summary svg, .profile-compare__swap svg, .prow__open-hint,
+    .library-layout svg, .titlebar__quick svg { transition: transform 300ms var(--spring), opacity 180ms; }
+    .library-layout svg { animation: layout-turn 390ms var(--spring); }
+    .library-summary button:hover svg { transform: translate(2px,-2px); }
+    .profile-compare__swap:hover svg { transform: rotate(180deg); }
+    .titlebar__quick:hover svg { transform: rotate(-22deg) scale(1.12); }
+    .prow__open-hint { transform: translateX(-5px); }
     .prow:is(:hover,:focus-within,.is-selected) .prow__open-hint { transform: none; }
-    .library-heading h1 { animation: label-arrive 210ms var(--ease-out); }
+    .btn, .icon-btn, .appearance__mode, .library-tabs__item, .install__tab, .settings__nav-item {
+      transition: scale 220ms var(--spring), background-color 160ms, border-color 160ms, color 160ms, box-shadow 180ms;
+    }
+    :is(.btn,.icon-btn,.appearance__mode,.library-tabs__item,.install__tab,.settings__nav-item):active:not(:disabled) {
+      scale: .955; transition-duration: 80ms;
+    }
     .plist[data-layout="tiles"] .prow, .mkt .mkt__card {
-      transition: transform 190ms var(--ease-out), border-color 145ms, background-color 145ms, box-shadow 170ms;
+      transition: translate 260ms var(--ease-out), scale 220ms var(--spring), border-color 170ms, background-color 180ms, box-shadow 250ms;
     }
-    .plist[data-layout="tiles"] .prow:hover, .mkt .mkt__card:hover {
-      transform: translateY(-2px); box-shadow: 0 3px 8px #0b303911;
+    @media (hover: hover) {
+      .plist[data-layout="tiles"] .prow:hover, .mkt .mkt__card:hover {
+        translate: 0 -3px; box-shadow: 0 8px 20px #18346911;
+      }
     }
-    .plist[data-layout="tiles"] .prow:active, .mkt .mkt__card:active { transform: scale(.992); }
-    .mkt__icon-slot > img[data-loaded], .picon-img { animation: page-arrive 165ms var(--ease-out); }
+    .plist[data-layout="tiles"] .prow:active, .mkt .mkt__card:active { scale: .983; transition-duration: 100ms; }
+    .mkt__icon-slot > img[data-loaded], .picon-img { animation: fade-in 100ms ease-out; }
+    .prow__pick input:checked, .plist__head input:checked { animation: badge-in 240ms var(--spring); }
+  }
+  :root:active-view-transition-type(dock) .dock { view-transition-name: dock; }
+  ::view-transition-group(dock) { animation-duration: 340ms; animation-timing-function: var(--ease-out); }
+  /* One reveal covers the entire palette. Don't also animate every cell's colors. */
+  :root[data-theme-switch="reveal"] .app * { transition: none !important; }
+  :root[data-theme-switch]::view-transition-old(root) { animation: none; mix-blend-mode: normal; }
+  :root[data-theme-switch]::view-transition-new(root) {
+    animation: reveal-daylight 760ms cubic-bezier(.42,0,.24,1) both;
+    mix-blend-mode: normal;
+  }
+  :root[data-theme-switch="blend"] :is(.app,.prow,.titlebar,.dock,.dialog,.mkt__card,.activity-table,.btn,.icon-btn) {
+    transition: color 420ms ease, background-color 420ms ease, border-color 420ms ease;
   }
 }
-@keyframes page-arrive { from { opacity: .78; } }
-@keyframes label-arrive { from { opacity: .79; transform: translateY(5px); } }
-@keyframes inspect { from { opacity: 0; transform: translateX(44px); } }
+@keyframes lift { from { opacity: 0; transform: translateY(13px); } }
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes dock-in { from { opacity: 0; transform: translateY(24px) scale(.93); } }
+@keyframes layout-turn { from { opacity: .4; rotate: -35deg; scale: .65; } }
+@keyframes badge-in { from { transform: scale(.55); opacity: 0; } }
+@keyframes sheet-in { from { opacity: 0; transform: translateY(18px) scale(.97); } }
+@keyframes reveal-daylight {
+  from { clip-path: circle(0 at var(--switch-origin)); opacity: .55; }
+  42% { opacity: 1; }
+  to { clip-path: circle(var(--switch-radius) at var(--switch-origin)); }
+}
+
+:root:is([data-motion="off"],[data-motion="reduced"]) *,:root:is([data-motion="off"],[data-motion="reduced"]) *::before,:root:is([data-motion="off"],[data-motion="reduced"]) *::after { animation: none !important; }
+:root[data-motion="off"] *, :root[data-motion="off"] *::before, :root[data-motion="off"] *::after { transition: none !important; animation: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::after, *::before { transition: none !important; animation: none !important; }
+}
+
+/* Only the logo paints while its short strokes are being drawn. Once complete,
+   it moves as one layer. Removing data-intro restores the static SVG. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-motion="full"] .app[data-intro] {
+    &::before {
+      /* The first click skips the intro without activating a covered control. */
+      content: ""; position: absolute; inset: 0; z-index: 48;
+      background: radial-gradient(ellipse at 50% 48%, var(--bg-1), var(--bg-0) 64%);
+      animation: curtain 490ms 1230ms ease-in-out both;
+    }
+    .brand-mark {
+      --x: calc(50vw - var(--brand-inset) - 50%);
+      --y: calc(50dvh - var(--bar-height) / 2);
+      --ink: light-dark(#172236, #edf3ff);
+      z-index: 49; pointer-events: none;
+      animation: whale-flight 1930ms both;
+    }
+    .brand-mark :where([pathLength]) {
+      stroke-dasharray: 1;
+      animation: draw-stroke var(--draw-time) var(--draw-start) cubic-bezier(.32,.05,.33,1) both;
+    }
+    .brand-whale, .brand-band {
+      stroke: var(--ink); stroke-width: 4;
+      animation: draw-stroke var(--draw-time) var(--draw-start) cubic-bezier(.35,.04,.45,1) both,
+        ink-fill 260ms var(--fill-start) both, ink-lift 240ms 955ms both;
+    }
+    .brand-whale { --draw-time: 765ms; --draw-start: 35ms; --fill-start: 570ms; }
+    .brand-band { --draw-time: 365ms; --draw-start: 500ms; --fill-start: 885ms; }
+    .brand-ear {
+      --draw-time: 245ms; --draw-start: 595ms; stroke-width: 3;
+      animation: draw-stroke var(--draw-time) var(--draw-start) ease-out both, ink-fill 160ms 750ms both;
+    }
+    .brand-mic { --draw-time: 210ms; --draw-start: 770ms; }
+    .brand-tip { --draw-time: 110ms; --draw-start: 885ms; }
+    .brand-eye, .brand-tile { transform-box: fill-box; transform-origin: center; }
+    .brand-eye { animation: badge-in 205ms 825ms var(--spring) both; }
+    .brand-smile { --draw-time: 200ms; --draw-start: 895ms; }
+    .brand-tile { animation: tile-in 310ms 930ms var(--ease-out) both; }
+    .brand-mark::after {
+      content: ""; position: absolute; inset: 4% 3%; border-radius: 17%; pointer-events: none;
+      background: linear-gradient(112deg, transparent 38%, #fff1 44%, #fff3 50%, transparent 62%) 100% 0 / 300% 100%;
+      animation: glint 415ms 1100ms ease-in-out both;
+    }
+    .titlebar__name, .runtime { animation: fade-in 225ms 1690ms ease-out backwards; }
+    .library-header h1 { animation-delay: 1380ms; animation-fill-mode: backwards; }
+    .library-summary, .library-actions { animation-delay: 1430ms; }
+    .library-collection { animation-delay: 1490ms; }
+    .dock { animation-delay: 1460ms; animation-fill-mode: backwards; }
+  }
+}
+@keyframes draw-stroke {
+  from { stroke-dashoffset: 1; opacity: 0; }
+  6% { opacity: 1; }
+  to { stroke-dashoffset: 0; opacity: 1; }
+}
+@keyframes ink-fill { from { fill-opacity: 0; } to { fill-opacity: 1; } }
+@keyframes ink-lift { to { stroke-opacity: 0; } }
+@keyframes tile-in { from { opacity: 0; transform: scale(.79); } }
+@keyframes glint {
+  from { opacity: 0; }
+  25%, 75% { opacity: 1; }
+  to { background-position: 0 0; opacity: 0; }
+}
+@keyframes curtain { to { opacity: 0; visibility: hidden; } }
+@keyframes whale-flight {
+  0%, 56% { transform: translate(var(--x),var(--y)) scale(5.3); animation-timing-function: var(--ease-out); }
+  66% { transform: translate(var(--x),var(--y)) scale(5.52); animation-timing-function: cubic-bezier(.57,0,.18,1); }
+  94% { transform: translate(0,0) scale(.95); animation-timing-function: var(--ease-out); }
+  100% { transform: none; }
+}
+@media (forced-colors: active) {
+  .brand-mark { forced-color-adjust: none; }
+  .brand-mark::after { display: none; }
+}
+
+/* Keep the dock and in-flight status live. Snapshot only the surface that
+   changes, never a whole virtual list or the entire window on every filter. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-motion="full"] {
+    .install__preview, .install__hits, .install-queue, .profile-compare__notice,
+    .vpick, .detail__picker, .mkt__picker { animation: lift 230ms var(--ease-out); }
+    .install__content:not([hidden]) { animation: fade-in 180ms ease-out; }
+    .detail__section::details-content, .activity-event::details-content, .fp__patch::details-content {
+      interpolate-size: allow-keywords;
+      height: 0; overflow: clip;
+      transition: height 270ms var(--ease-out), content-visibility 270ms allow-discrete;
+    }
+    :is(.detail__section,.activity-event,.fp__patch)[open]::details-content { height: auto; }
+  }
+  :root:active-view-transition:not([data-theme-switch]) { view-transition-name: none; }
+  :root:active-view-transition-type(filter) .plist__body { view-transition-name: results; }
+  :root:active-view-transition-type(sort) .mkt__card { view-transition-name: match-element; view-transition-class: catalog-card; }
+  :root:active-view-transition-type(logs) .activity-table,
+  :root:active-view-transition-type(type) .specimen,
+  :root:active-view-transition-type(preferences) .settings__pane { view-transition-name: results; }
+  :root:active-view-transition-type(inspect,dismiss) {
+    .app__body:not(:has(.workbench-sheet)) :is(.prow,.mkt__card):focus-within,
+    .workbench-sheet { view-transition-name: inspector; }
+  }
+  :root:active-view-transition-type(swap) {
+    .profile-compare__toolbar label:first-of-type { view-transition-name: left-profile; }
+    .profile-compare__toolbar label:last-of-type { view-transition-name: right-profile; }
+  }
+  ::view-transition { pointer-events: none; }
+  ::view-transition-old(results) { animation: recede 180ms ease-out both; }
+  ::view-transition-new(results) { animation: lift 285ms var(--ease-out) both; }
+  ::view-transition-group(inspector) {
+    animation-duration: 430ms; animation-timing-function: cubic-bezier(.2,.78,.24,1);
+    overflow: visible;
+  }
+  /* Clip the two snapshots inside their moving frame, leaving the frame's own
+     shadow outside the rounded corners. Match the live sheet at handoff. */
+  ::view-transition-image-pair(inspector) {
+    height: 100%; border-radius: 20px; overflow: clip;
+    box-shadow: var(--shadow-2);
+    animation: inspector-depth 430ms cubic-bezier(.2,.78,.24,1) both;
+  }
+  :root:active-view-transition-type(dismiss)::view-transition-image-pair(inspector) {
+    animation-name: inspector-settle;
+  }
+  ::view-transition-old(inspector), ::view-transition-new(inspector) {
+    height: 100%; object-fit: cover; object-position: top left;
+  }
+  ::view-transition-group(.catalog-card) { animation-duration: 335ms; animation-timing-function: var(--ease-out); }
+  ::view-transition-new(left-profile) { animation: from-right 345ms var(--ease-out); }
+  ::view-transition-new(right-profile) { animation: from-left 345ms var(--ease-out); }
+  ::view-transition-old(left-profile), ::view-transition-old(right-profile) { animation: recede 140ms ease-out both; }
+}
+@keyframes inspector-depth { from { box-shadow: none; } }
+@keyframes inspector-settle { to { box-shadow: none; } }
+@keyframes recede { to { opacity: 0; transform: translateY(-5px) scale(.99); } }
+@keyframes from-right { from { opacity: .3; transform: translateX(60%); } }
+@keyframes from-left { from { opacity: .3; transform: translateX(-60%); } }

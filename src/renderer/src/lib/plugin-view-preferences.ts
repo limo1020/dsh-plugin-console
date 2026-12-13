@@ -1,4 +1,4 @@
-import type { MarketEntry, SourceKind } from '../../../shared/types'
+import type { MarketEntry, PluginRecord, SourceKind } from '../../../shared/types'
 
 export const FILTER_KEYS = ['all', 'updatable', 'disabled', 'thirdparty', 'builtin', 'local'] as const
 export type FilterKey = typeof FILTER_KEYS[number]
@@ -83,4 +83,53 @@ export function saveFavorites(storage: LocalStore | null, favorites: ReadonlySet
   } catch {
     return false
   }
+}
+
+// A new inventory or a visibility change replaces the entire index. Searching
+// never re-sorts the inventory or shares results between profiles.
+export function createLibraryIndex(plugins: PluginRecord[], showBuiltin: boolean) {
+  const groups: Record<FilterKey, PluginRecord[]> = {
+    all: [], builtin: [], thirdparty: [], updatable: [], disabled: [], local: []
+  }
+  const ordered = plugins.toSorted((a, b) =>
+    Number(b.updateAvailable) - Number(a.updateAvailable) ||
+    Number(a.disabled) - Number(b.disabled) || a.name.localeCompare(b.name))
+  for (const row of ordered) {
+    groups[row.builtin ? 'builtin' : 'thirdparty'].push(row)
+    if (row.builtin && !showBuiltin) continue
+    groups.all.push(row)
+    if (row.updateAvailable) groups.updatable.push(row)
+    if (row.disabled || row.disabledInPatch) groups.disabled.push(row)
+    if (isLocalPluginSource(row.sourceKind)) groups.local.push(row)
+  }
+
+  const keys = new Map<PluginRecord, string>()
+  const recent = new Map<string, PluginRecord[]>()
+  function search(filter: FilterKey, text: string) {
+    const query = text.trim().toLowerCase()
+    if (!query) return groups[filter]
+    if (query.includes('\0')) return []
+    const key = filter + ':' + query
+    const hit = recent.get(key)
+    if (hit) return hit
+    // Narrow a previous result while typing, including after a paste or IME commit.
+    let candidates = groups[filter]
+    for (const [prefix, matches] of recent) {
+      if (matches.length < candidates.length && key.startsWith(prefix)) candidates = matches
+    }
+    const result = candidates.filter(row => {
+      let value = keys.get(row)
+      if (value === undefined) {
+        value = [row.name, row.description, row.descZh, ...row.keywords].join('\0').toLowerCase()
+        keys.set(row, value)
+      }
+      return value.includes(query)
+    })
+    if (recent.size === 12) recent.delete(recent.keys().next().value!)
+    recent.set(key, result)
+    return result
+  }
+
+  const counts = Object.fromEntries(FILTER_KEYS.map(key => [key, groups[key].length])) as Record<FilterKey, number>
+  return { counts, search }
 }

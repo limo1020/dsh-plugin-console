@@ -47,7 +47,7 @@ import * as dshproc from './engine/dshproc'
 import * as manifest from './engine/manifest'
 import * as market from './engine/market'
 import { diag } from './diagnostics'
-import { activity, activityList, onActivity } from './activity'
+import { activity, activityList, clearActivity, onActivity } from './activity'
 import * as gallery from './engine/gallery'
 import * as themes from './engine/themes'
 import * as fonts from './engine/fonts'
@@ -259,6 +259,7 @@ async function inspectStartupProfile(profile: string) {
 export function registerIpc(): void {
   onActivity((entries) => broadcast(EV.activity, entries))
   activity('app', 'info', `DSH 插件台 ${app.getVersion()} 已启动`, { detail: `Electron ${process.versions.electron} · ${process.platform} ${process.arch}` })
+  handleConsoleIpc(CH.activityClear, () => clearActivity())
   handleConsoleIpc(CH.activityList, () => activityList())
   handleConsoleIpc(CH.startupPickEvidence, async (event, profile: string) => {
     requireProfileName(profile)
@@ -767,6 +768,14 @@ export function registerIpc(): void {
     withWin(e, (w) => w.close())
   })
 
+  // Only aggregate when explicitly requested. No background sampling or process IDs.
+  handleConsoleIpc(CH.performanceSample, async () => {
+    const metrics = app.getAppMetrics()
+    return {
+      cpu: metrics.reduce((total, p) => total + p.cpu.percentCPUUsage, 0),
+      workingSetKiB: metrics.reduce((total, p) => total + p.memory.workingSetSize, 0)
+    }
+  })
   handleConsoleIpc(CH.windowState, async (e) => withWin(e, stateOf) ?? { maximized: false, fullscreen: false, focused: true })
 
   // DSH can create its profile and unpack its runtime after this app opens.

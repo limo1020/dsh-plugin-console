@@ -14,6 +14,8 @@ import type { DshConsoleApi } from '../../shared/ipc'
  * 基础
  * ------------------------------------------------------------------ */
 
+export const isDemo = import.meta.env.MODE === 'demo'
+
 export function hasDsh(): boolean {
   if (typeof window === 'undefined') return false
   const d = window.dsh as DshConsoleApi | undefined

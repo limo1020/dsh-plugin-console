@@ -18,8 +18,9 @@ export function pluginStatus(rec: PluginRecord): { label: string; tone: string }
   return { label: '未纳入', tone: 'muted' }
 }
 
-export const PluginRow = memo(function PluginRow({ rec, selected, picked, localOnly, onSelect, onTogglePick }: {
+export const PluginRow = memo(function PluginRow({ rec, index, selected, picked, localOnly, onSelect, onTogglePick }: {
   rec: PluginRecord
+  index: number
   selected: boolean
   picked: boolean
   localOnly: boolean
@@ -35,7 +36,7 @@ export const PluginRow = memo(function PluginRow({ rec, selected, picked, localO
   const select = () => onSelect(rec.id)
 
   return (
-    <div role="row" className={`prow${selected ? ' is-selected' : ''}${picked ? ' is-picked' : ''}`}
+    <div role="row" aria-rowindex={index} className={`prow${selected ? ' is-selected' : ''}${picked ? ' is-picked' : ''}`}
       data-plugin-name={rec.name} onClick={() => {
       nameButton.current?.focus({ preventScroll: true })
       select()
@@ -54,7 +55,7 @@ export const PluginRow = memo(function PluginRow({ rec, selected, picked, localO
               aria-expanded={selected} aria-controls={selected ? 'plugin-inspector' : undefined}>{rec.name}</button>
             {rec.updateHeld ? <span className="prow__hold" role="img" aria-label="已锁定批量更新" title="已锁定批量更新"><Lock size={13} /></span> : null}
           </div>
-          <span id={descriptionId} className="prow__desc truncate" title={description}>{description}</span>
+          <span id={descriptionId} className="prow__desc" title={description}>{description}</span>
         </div>
       </div>
       <div role="cell" className="prow__source-cell truncate" title={source.label}>{source.label}</div>

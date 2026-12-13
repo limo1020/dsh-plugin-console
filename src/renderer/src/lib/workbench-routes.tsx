@@ -15,7 +15,7 @@ function preloadable<Props extends object>(loader: () => Promise<{ default: Comp
       const [Component] = useState(() => loaded ?? Pending)
       return createElement(Component, props)
     },
-    preload
+    warm() { if (!request) void preload().catch(() => {}) }
   }
 }
 
@@ -23,51 +23,18 @@ const inspector = preloadable<object>(() => import('../components/PluginDetail')
 const routes = {
   install: preloadable<object>(() => import('../components/InstallPanel').then(({ InstallPanel }) => ({ default: InstallPanel }))),
   market: preloadable<object>(() => import('../components/MarketPage')),
-  logs: preloadable<object>(() => import('../components/LogDrawer').then(({ LogDrawer }) => ({ default: LogDrawer }))),
   compare: preloadable<object>(() => import('../components/ProfileCompare')),
   fonts: preloadable<{ profile: string | null }>(() => import('../components/FontPanel'))
 }
 
 export const InstallPanel = routes.install.Page
 export const MarketPage = routes.market.Page
-export const LogDrawer = routes.logs.Page
 export const ProfileCompare = routes.compare.Page
 export const FontPanel = routes.fonts.Page
 export const PluginDetail = inspector.Page
 
+// Load a page on the first hint of intent, without importing every route at startup.
+export const warmInspector = inspector.warm
 export function warmWorkbenchRoute(view: ViewKey | 'updates') {
-  if (view !== 'plugins' && view !== 'updates') void routes[view].preload().catch(() => {})
-}
-
-/** Preload code only, not pages or IPC. Leave the first inventory paint undisturbed. */
-export function warmWorkbenchOnIdle() {
-  const pending = [inspector, routes.install, routes.logs, routes.market, routes.compare, routes.fonts]
-  let cancelled = false
-  let timer: number | undefined
-  let idle: number | undefined
-  const resume = () => {
-    if (document.visibilityState !== 'visible') return
-    document.removeEventListener('visibilitychange', resume)
-    next()
-  }
-  const next = () => {
-    if (cancelled || !pending.length) return
-    if (document.visibilityState !== 'visible') {
-      document.addEventListener('visibilitychange', resume)
-      return
-    }
-    const run = () => {
-      if (cancelled) return
-      void pending.shift()?.preload().catch(() => {}).finally(next)
-    }
-    if (typeof window.requestIdleCallback === 'function') idle = window.requestIdleCallback(run)
-    else timer = window.setTimeout(run, 120)
-  }
-  timer = window.setTimeout(next, 700)
-  return () => {
-    cancelled = true
-    document.removeEventListener('visibilitychange', resume)
-    if (timer !== undefined) window.clearTimeout(timer)
-    if (idle !== undefined) window.cancelIdleCallback(idle)
-  }
+  if (view !== 'plugins' && view !== 'updates' && view !== 'logs') routes[view].warm()
 }

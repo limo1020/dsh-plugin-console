@@ -1,6 +1,6 @@
 import { app } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ActivityEntry, ActivityLevel, ActivitySource } from '../shared/types'
 import { isStoredActivityEntry } from './activity-entry'
@@ -44,6 +44,18 @@ function loadHistory(): ActivityEntry[] {
 
 export function activityList(): ActivityEntry[] {
   return loadHistory().slice()
+}
+
+export function clearActivity(): void {
+  // Clear queued writes only after deletion succeeds. A failed clear must be retryable.
+  const path = filePath()
+  rmSync(path + '.tmp', { force: true })
+  rmSync(path, { force: true })
+  clearTimeout(flushTimer)
+  flushTimer = undefined
+  pending = []
+  history = []
+  fileBytes = 0
 }
 
 export function flushActivity(): void {

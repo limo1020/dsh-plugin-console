@@ -47,6 +47,7 @@ function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
 }
 
 const api: DshConsoleApi = {
+  activityClear: () => ipcRenderer.invoke(CH.activityClear) as Promise<void>,
   activityList: () => ipcRenderer.invoke(CH.activityList) as Promise<ActivityEntry[]>,
   startupPickEvidence: (profile) => ipcRenderer.invoke(CH.startupPickEvidence, profile),
   startupReview: (profile) => ipcRenderer.invoke(CH.startupReview, profile),
@@ -169,6 +170,7 @@ const api: DshConsoleApi = {
   windowMinimize: () => ipcRenderer.invoke(CH.windowMinimize) as Promise<void>,
   windowToggleMaximize: () => ipcRenderer.invoke(CH.windowToggleMaximize) as Promise<boolean>,
   windowClose: () => ipcRenderer.invoke(CH.windowClose) as Promise<void>,
+  performanceSample: () => ipcRenderer.invoke(CH.performanceSample),
   windowState: () => ipcRenderer.invoke(CH.windowState) as Promise<WindowState>,
 
   onOpProgress: (cb) => subscribe<OpProgress>(EV.opProgress, cb),

@@ -11,7 +11,7 @@ type ProbeJob = {
 export function createMarketProbePool(concurrency: number, maxQueued: number, maxCached = 2000) {
   let active = 0
   const jobs = new Map<string, ProbeJob>()
-  const cache = new Map<string, string | null>()
+  const cache = new Map<string, { value: string | null; expires: number }>()
   const queued = new Set<ProbeJob>()
 
   function pump() {
@@ -24,9 +24,15 @@ export function createMarketProbePool(concurrency: number, maxQueued: number, ma
     }
   }
 
-  return (key: string, load: (signal: AbortSignal) => Promise<string | null>, signal: AbortSignal, urgent: boolean) => {
+  function peek(key: string) {
+    const entry = cache.get(key)
+    if (!entry || entry.expires <= Date.now()) return undefined
+    return entry.value
+  }
+
+  function probe(key: string, load: (signal: AbortSignal) => Promise<string | null>, signal: AbortSignal, urgent: boolean) {
     if (signal.aborted) return Promise.resolve(null)
-    const known = cache.get(key)
+    const known = peek(key)
     if (known !== undefined) return Promise.resolve(known)
 
     let job = jobs.get(key)
@@ -41,8 +47,9 @@ export function createMarketProbePool(concurrency: number, maxQueued: number, ma
           let value: string | null = null
           try {
             value = await load(controller.signal)
-            if (!controller.signal.aborted) {
-              cache.set(key, value)
+            if (!controller.signal.aborted && maxCached > 0) {
+              // A temporary network failure should not last the entire session.
+              cache.set(key, { value, expires: value ? Infinity : Date.now() + 60_000 })
               if (cache.size > maxCached) {
                 const oldest = cache.keys().next().value
                 if (oldest !== undefined) cache.delete(oldest)
@@ -75,4 +82,6 @@ export function createMarketProbePool(concurrency: number, maxQueued: number, ma
     pump()
     return subscribed.promise
   }
+
+  return Object.assign(probe, { peek, forget: (key: string) => cache.delete(key) })
 }

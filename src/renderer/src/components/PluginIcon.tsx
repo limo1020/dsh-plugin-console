@@ -27,6 +27,20 @@ export interface PluginIconProps {
 
 /** value：dataUrl（有图）或 null（确认没有图 / 请求失败） */
 const iconCache = new Map<string, string | null>()
+// Limit both missing entries and decoded data URLs. The main process has its own bounded cache.
+const ICON_BYTES = 8 * 1024 * 1024
+let cacheSize = 0
+function cacheIcon(key: string, url: string | null) {
+  cacheSize -= iconCache.get(key)?.length ?? 0
+  iconCache.set(key, url)
+  cacheSize += url?.length ?? 0
+  while (iconCache.size > 256 || cacheSize > ICON_BYTES) {
+    const oldest = iconCache.keys().next()
+    if (oldest.done) break
+    cacheSize -= iconCache.get(oldest.value)?.length ?? 0
+    iconCache.delete(oldest.value)
+  }
+}
 const inflight = new Map<string, Promise<string | null>>()
 
 function keyOf(profile: string, name: string, localOnly: boolean): string {
@@ -49,7 +63,6 @@ function requestIcon(profile: string, name: string, localOnly: boolean): Promise
 
   const dsh = typeof window !== 'undefined' ? window.dsh : undefined
   if (!dsh || typeof dsh.pluginIcon !== 'function') {
-    iconCache.set(key, null)
     return Promise.resolve(null)
   }
 
@@ -57,10 +70,9 @@ function requestIcon(profile: string, name: string, localOnly: boolean): Promise
     try {
       const res = await dsh.pluginIcon(profile, name, localOnly)
       const url = res && res.ok && typeof res.dataUrl === 'string' && res.dataUrl ? res.dataUrl : null
-      iconCache.set(key, url)
+      cacheIcon(key, url)
       return url
     } catch {
-      iconCache.set(key, null)
       return null
     } finally {
       inflight.delete(key)
@@ -73,7 +85,7 @@ function requestIcon(profile: string, name: string, localOnly: boolean): Promise
 
 /** 忘了缓存（比如 <img> onError，说明这个 dataUrl 实际不能用） */
 function forgetIcon(profile: string, name: string, localOnly: boolean): void {
-  iconCache.set(keyOf(profile, name, localOnly), null)
+  cacheIcon(keyOf(profile, name, localOnly), null)
 }
 
 /* ------------------------------------------------------------------ *

@@ -1,5 +1,6 @@
-import { ChevronDown } from 'lucide-react'
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { transitionView } from '../lib/motion'
+import { ChevronDown, Columns2, RotateCcw } from 'lucide-react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { FontFamilyValues, FontRole, FontsReadResult, FontsWriteInput, SystemFontsResult } from '../../../shared/types'
 import { api, safeCall, toMessage } from '../api'
 import { fontStack } from '../lib/fonts'
@@ -134,20 +135,21 @@ function DshFonts({ profile, fonts }: { profile: string; fonts: SystemFontsResul
           全局补丁设置了字体，优先级高于此配置。 <span className="mono selectable">{read.homePatchPath}</span>
         </div>
       ) : null}
-      <FontEditor roles={DSH_ROLES} draft={draft} fonts={fonts} disabled={!read?.ok || Boolean(busy)}
+      <FontEditor roles={DSH_ROLES} draft={draft} saved={read?.values ?? DEFAULT_VALUES} fonts={fonts} disabled={!read?.ok || Boolean(busy)}
         onChange={(key, value) => setDraft({ ...draft, [key]: value })}
-        stateOf={(key) => read?.keys[key].present ? `补丁第 ${read.keys[key].line} 行` : undefined} />
-      <div className="fp__actions">
-        <button type="button" className="btn btn--primary" disabled={!read?.ok || !edited.length || Boolean(busy)}
-          onClick={() => void execute('apply')}>{busy === 'apply' ? '写入中…' : '应用'}</button>
-        <button type="button" className={armed ? 'btn btn--danger' : 'btn btn--ghost'} disabled={!read?.ok || Boolean(busy)}
-          title="备份后清除补丁里的字体设置"
-          onClick={() => { if (armed) void execute('reset'); else setArmed(true) }}>
-          {busy === 'reset' ? '恢复中…' : armed ? '确认恢复默认' : '恢复默认'}
-        </button>
-        <button type="button" className="btn btn--ghost" disabled={Boolean(busy)}
-          onClick={() => { setNote(null); void load() }}>重新读取</button>
-      </div>
+        stateOf={(key) => read?.keys[key].present ? `补丁第 ${read.keys[key].line} 行` : undefined}>
+        <div className="fp__actions">
+          <button type="button" className="btn btn--primary" disabled={!read?.ok || !edited.length || Boolean(busy)}
+            onClick={() => void execute('apply')}>{busy === 'apply' ? '写入中…' : '应用'}</button>
+          <button type="button" className={armed ? 'btn btn--danger' : 'btn btn--ghost'} disabled={!read?.ok || Boolean(busy)}
+            title="备份后清除补丁里的字体设置"
+            onClick={() => { if (armed) void execute('reset'); else setArmed(true) }}>
+            {busy === 'reset' ? '恢复中…' : armed ? '确认恢复默认' : '恢复默认'}
+          </button>
+          <button type="button" className="btn btn--ghost" disabled={Boolean(busy)}
+            onClick={() => { setNote(null); void load() }}>重新读取</button>
+        </div>
+      </FontEditor>
       {note ? <p className={`fp__note${note.warn ? ' fp__note--warn' : ''}`} role="status">{note.text}</p> : null}
       {read?.ok ? (
         <details className="fp__patch">
@@ -194,14 +196,15 @@ function ConsoleFonts({ fonts }: { fonts: SystemFontsResult | null }) {
 
   return (
     <div className="fp__section">
-      <FontEditor roles={CONSOLE_ROLES} draft={draft} fonts={fonts} disabled={!state.ready || saving}
-        onChange={(key, value) => setDraft({ ...draft, [key]: value })} />
-      <div className="fp__actions">
-        <button type="button" className="btn btn--primary" disabled={!state.ready || saving || !dirty}
-          onClick={() => void save()}>{saving ? '保存中…' : '应用'}</button>
-        <button type="button" className="btn btn--ghost" disabled={saving || (!text && !code)}
-          onClick={() => setDraft(DEFAULT_VALUES)}>恢复默认</button>
-      </div>
+      <FontEditor roles={CONSOLE_ROLES} draft={draft} saved={{ ...DEFAULT_VALUES, text: uiFontFamily, code: monoFontFamily }} fonts={fonts} disabled={!state.ready || saving}
+        onChange={(key, value) => setDraft({ ...draft, [key]: value })}>
+        <div className="fp__actions">
+          <button type="button" className="btn btn--primary" disabled={!state.ready || saving || !dirty}
+            onClick={() => void save()}>{saving ? '保存中…' : '应用'}</button>
+          <button type="button" className="btn btn--ghost" disabled={saving || (!text && !code)}
+            onClick={() => setDraft(DEFAULT_VALUES)}>恢复默认</button>
+        </div>
+      </FontEditor>
     </div>
   )
 }
@@ -209,49 +212,91 @@ function ConsoleFonts({ fonts }: { fonts: SystemFontsResult | null }) {
 interface FontEditorProps {
   roles: Role[]
   draft: FontFamilyValues
+  saved: FontFamilyValues
+  children: ReactNode
   fonts: SystemFontsResult | null
   disabled: boolean
   onChange: (role: FontRole, value: string) => void
   stateOf?: (role: FontRole) => string | undefined
 }
 
-function FontEditor({ roles, draft, fonts, disabled, onChange, stateOf }: FontEditorProps) {
+const specimen = {
+  text: '窗外的光落在书页上。\nDesign is in the details.  0123456789',
+  code: 'const theme = { name: "墨色", size: 16 }\nconsole.log(theme.name)  // Il1  O0',
+  terminal: 'PS C:\\DSH> dsh --version\nDeepSeek Harness  0.2.0\n✓  已连接到桌面端'
+}
+
+function FontEditor({ roles, draft, saved, fonts, disabled, onChange, stateOf, children }: FontEditorProps) {
   const title = useId()
+  const [active, setActive] = useState(roles[0])
+  const [peek, setPeek] = useState<string | null>(null)
+  const [compare, setCompare] = useState(false)
+  const [samples, setSamples] = useState(specimen)
+  const [sizes, setSizes] = useState({ text: 21, code: 17, terminal: 17 })
+  const { key, fallback } = active
+  const size = sizes[key]
+  const candidate = peek ?? draft[key]
+  const choose = (role: Role) => {
+    setPeek(null)
+    setActive(role)
+  }
   return (
     <div className="fp__editor">
       <section className="fp__controls" aria-labelledby={title}>
-        <h2 id={title} className="section-title">选择字体</h2>
-        {roles.map(({ key, label, hint }) => (
-          <div className="fp__row" key={key}>
-            <div className="fp__row-heading">
-              <span>{label}</span>
-              <span className="fp__hint">{stateOf?.(key) ?? hint}</span>
-            </div>
-            <FontPicker label={label} value={draft[key]} fonts={fonts} disabled={disabled}
-              onChange={(value) => onChange(key, value)} />
+        <h2 id={title}>字体选择</h2>
+        {roles.map(role => (
+          <div className="fp__row" key={role.key} data-active={active === role}>
+            <button className="fp__row-heading" type="button" aria-pressed={active === role} onClick={() => choose(role)}>
+              <span>{role.label}</span>
+              <span className="fp__hint">{stateOf?.(role.key) ?? role.hint}</span>
+            </button>
+            <FontPicker label={role.label} value={draft[role.key]} fonts={fonts} disabled={disabled}
+              onOpen={() => choose(role)} onPreview={setPeek} onChange={value => onChange(role.key, value)} />
           </div>
         ))}
+        {children}
       </section>
       <section className="fp__samples" aria-label="实时预览">
-        <h2 className="section-title">实时预览</h2>
-        {roles.map(({ key, label, fallback }) => (
-          <div className="fp__sample" key={key} data-role={key}>
-            <span className="fp__sample-label">{label}</span>
-            {key === 'text' ? (
-              <div className="fp__sample-text" style={{ fontFamily: fontStack(draft[key], fallback) }}>
-                <div>月上群山 <span>Aa</span></div>
-                <small>插件工作台 · The quick brown fox · 0123456789</small>
-              </div>
-            ) : (
-              <pre style={{ fontFamily: fontStack(draft[key], fallback) }}>
-                {key === 'terminal' ? 'PS> dsh --version\n  终端预览 · Il1 O0 012345' : 'const plugin = "dsh"; // 代码\nIl1 O0 {} [] -> 012345'}
-              </pre>
-            )}
-            <span className="fp__sample-family truncate" title={draft[key] || undefined}>
-              {draft[key] ? `所选字体：${draft[key]}` : '默认字体'}
-            </span>
+        <div className="fp__toolbar">
+          <div className="library-tabs" role="group" aria-label="预览场景">
+            {roles.map(role => <button className="library-tabs__item" type="button" key={role.key}
+              aria-pressed={active === role} onClick={() => transitionView('type', () => choose(role))}>{role.label.replace('字体', '')}</button>)}
           </div>
-        ))}
+          <button type="button" className="btn btn--sm" aria-pressed={compare} onClick={() => transitionView('type', () => setCompare(!compare))}>
+            <Columns2 size={15} /> 对比
+          </button>
+        </div>
+        <div className="specimen" data-role={key} data-compare={compare}>
+          {(compare ? [saved[key], candidate] : [candidate]).map((family, index) => {
+            const original = compare && index === 0
+            const face = fontStack(family, fallback)
+            return <div className="specimen__pane" key={original ? 'original' : 'draft'}>
+              <div className="specimen__meta">
+                <span>{original ? '当前' : peek !== null ? '试读' : '预览'}</span>
+                <span className="truncate" title={family || undefined}>{family || '默认字体'}</span>
+              </div>
+              <div className="specimen__letters" aria-hidden="true">
+                <span key={key + face} style={{fontFamily: face}}>
+                  {key === 'text' ? 'Aa 字' : key === 'code' ? '{ 01 }' : '>_'}
+                </span>
+              </div>
+              <textarea aria-label={original ? '当前字体示例' : '编辑预览文字'} spellCheck={false} readOnly={original}
+                value={samples[key]} maxLength={500} style={{ fontFamily: face, fontSize: size }}
+                onChange={event => setSamples({ ...samples, [key]: event.target.value })} />
+            </div>
+          })}
+        </div>
+        <div className="fp__toolbar">
+          <label className="fp__size">字号
+            <input type="range" min="12" max="42" value={size} aria-label="预览字号"
+              onChange={event => setSizes({ ...sizes, [key]: event.target.valueAsNumber })} />
+            <output>{size} px</output>
+          </label>
+          <button type="button" className="btn btn--sm btn--ghost" onClick={() => {
+            setSizes({ ...sizes, [key]: key === 'text' ? 21 : 17 })
+            setSamples({ ...samples, [key]: specimen[key] })
+          }}><RotateCcw size={14} /> 重置预览</button>
+        </div>
       </section>
     </div>
   )
@@ -260,13 +305,16 @@ function FontEditor({ roles, draft, fonts, disabled, onChange, stateOf }: FontEd
 interface FontPickerProps {
   label: string
   value: string
+  onOpen: () => void
+  onPreview: (font: string | null) => void
   fonts: SystemFontsResult | null
   disabled: boolean
   onChange: (value: string) => void
 }
 
-function FontPicker({ label, value, fonts, disabled, onChange }: FontPickerProps) {
+function FontPicker({ label, value, fonts, disabled, onChange, onOpen, onPreview }: FontPickerProps) {
   const [open, setOpen] = useState(false)
+  const [above, setAbove] = useState(false)
   const [query, setQuery] = useState('')
   const boxRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -278,8 +326,11 @@ function FontPicker({ label, value, fonts, disabled, onChange }: FontPickerProps
       if (!boxRef.current?.contains(event.target as Node)) setOpen(false)
     }
     document.addEventListener('mousedown', outside)
-    return () => document.removeEventListener('mousedown', outside)
-  }, [open])
+    return () => {
+      onPreview(null)
+      document.removeEventListener('mousedown', outside)
+    }
+  }, [open, onPreview])
 
   const matches = useMemo(() => {
     if (!open || !fonts) return []
@@ -302,12 +353,17 @@ function FontPicker({ label, value, fonts, disabled, onChange }: FontPickerProps
     <div className="fpick" ref={boxRef}>
       <button type="button" className="fpick__trigger" disabled={disabled} ref={triggerRef}
         aria-label={`${label} · ${value || '默认'}`} aria-expanded={open} title={value || '默认字体'}
-        onClick={() => { setQuery(''); setOpen(!open) }}>
+        onClick={event => {
+          onOpen()
+          setQuery('')
+          setAbove(event.currentTarget.getBoundingClientRect().top > window.innerHeight / 2)
+          setOpen(!open)
+        }}>
         <span className="fpick__value truncate">{value || '默认字体'}</span>
         <ChevronDown size={14} aria-hidden="true" />
       </button>
       {open ? (
-        <div className="fpick__pop" onKeyDown={(event) => {
+        <div className="fpick__pop" data-above={above} onKeyDown={(event) => {
           if (event.key === 'Escape') {
             event.preventDefault()
             event.stopPropagation()
@@ -316,7 +372,7 @@ function FontPicker({ label, value, fonts, disabled, onChange }: FontPickerProps
         }}>
           <input className="input fpick__search" autoFocus value={query} maxLength={512}
             placeholder="搜索或输入字体名" aria-label="搜索或输入字体名" spellCheck={false}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => { setQuery(event.target.value); onPreview(null) }}
             onKeyDown={(event) => {
               if (event.key !== 'Enter' || event.nativeEvent.isComposing || !search) return
               // pick() returns focus to the trigger. Do not let Enter activate it again.
@@ -332,9 +388,10 @@ function FontPicker({ label, value, fonts, disabled, onChange }: FontPickerProps
             ) : null}
           </div>
           {matches.length ? (
-            <div className="fpick__list">
+            <div className="fpick__list" onPointerLeave={() => onPreview(null)}>
               {matches.slice(0, LIST_LIMIT).map((font) => (
                 <button key={font} type="button" className="fpick__item truncate" title={font}
+                  onPointerEnter={() => onPreview(font)} onFocus={() => onPreview(font)}
                   aria-pressed={font === value} onClick={() => pick(font)}>{font}</button>
               ))}
             </div>

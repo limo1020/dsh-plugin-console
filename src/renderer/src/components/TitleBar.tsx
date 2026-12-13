@@ -1,10 +1,15 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type Ref } from 'react'
 import { Copy, Minus, Moon, Search, Square, Sun, X } from 'lucide-react'
 import type { WindowState } from '../../../shared/types'
+import { ProfilePicker, type ProfilePickerHandle } from './ProfilePicker'
+import { RuntimeMenu } from './RuntimeMenu'
+import { OperationBar } from './OperationBar'
+import { BrandMark } from './BrandMark'
+import '../styles/chrome.css'
 import { api } from '../api'
 import { useConsole } from '../lib/store'
 
-export function TitleBar({ searchLibrary }: { searchLibrary: () => void }) {
+export function TitleBar({ searchLibrary, profileRef }: { searchLibrary: () => void; profileRef: Ref<ProfilePickerHandle> }) {
   const { state, actions, settings } = useConsole()
   const [win, setWin] = useState<WindowState>({ maximized: false, fullscreen: false, focused: true })
   useEffect(() => {
@@ -27,13 +32,19 @@ export function TitleBar({ searchLibrary }: { searchLibrary: () => void }) {
   const toggleLabel = light ? '切换为深色' : '切换为浅色'
 
   return (
-    <header className="titlebar workbench-titlebar" data-focused={win.focused}>
-      {!library ? <button type="button" className="btn btn--ghost titlebar__shortcut" onClick={searchLibrary}
-        aria-keyshortcuts="Control+K Meta+K" title="在插件库中查找已安装的插件">
-        <Search size={15} aria-hidden="true" /> 搜索插件库 <kbd className="kbd" aria-hidden="true">Ctrl K</kbd>
-      </button> : null}
+    <header className="titlebar" data-focused={win.focused}>
+      <div className="titlebar__brand">
+        <BrandMark />
+        <span className="titlebar__name">DSH 插件台</span>
+        <RuntimeMenu />
+      </div>
+      <div className="titlebar__profiles"><OperationBar><ProfilePicker profileRef={profileRef} /></OperationBar></div>
       <div className="titlebar__right">
-        <div className="workbench-titlebar__quick">
+        {!library && <button type="button" className="icon-btn" onClick={searchLibrary}
+          aria-keyshortcuts="Control+K Meta+K" aria-label="搜索插件库" title="搜索插件库 · Ctrl K">
+          <Search size={17} aria-hidden="true" />
+        </button>}
+        <div className="titlebar__quick">
           <button type="button" className="icon-btn" title={toggleLabel} aria-label={toggleLabel}
             onClick={() => void actions.saveSettings({ appearanceMode: light ? 'dark' : 'light' })}>
             {light ? <Moon size={16} aria-hidden="true" /> : <Sun size={16} aria-hidden="true" />}

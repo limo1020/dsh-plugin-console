@@ -1,12 +1,3 @@
-/* =============================================================================
- * plugin-icon.css —— PluginIcon 专用样式。
- *
- * 规矩：
- *  - 类名统一 picon- 前缀，避免和其它组件的 CSS 撞车；
- *  - 不写 element 选择器（如 span），只写类；
- *  - 颜色只引用 tokens.css 的变量（带深色兜底值，变量缺失也不至于变成透明）。
- * ========================================================================== */
-
 .picon-img {
   display: block;
   flex: 0 0 auto;
@@ -35,16 +26,17 @@
   border: 1px solid var(--border-soft, #1a1f28);
 }
 
-.picon-ph[data-pigment="ink"] { --ink: #564c65; }
-.picon-ph[data-pigment="blue"] { --ink: #485f86; }
-.picon-ph[data-pigment="plum"] { --ink: #795778; }
-.picon-ph[data-pigment="jade"] { --ink: #3d7064; }
-.picon-ph[data-pigment="amber"] { --ink: #8b6028; }
-.picon-ph[data-pigment="orange"] { --ink: #995542; }
+.picon-ph[data-pigment="ink"] { --ink: #425271; }
+.picon-ph[data-pigment="blue"] { --ink: #2566ce; }
+.picon-ph[data-pigment="plum"] { --ink: #7357a2; }
+.picon-ph[data-pigment="jade"] { --ink: #266487; }
+.picon-ph[data-pigment="amber"] { --ink: #986223; }
+.picon-ph[data-pigment="orange"] { --ink: #80634d; }
 .picon-ph[data-pigment] {
   border: 0;
   color: var(--ink);
-  background: color-mix(in srgb, var(--ink) 15%, var(--bg-1));
+  background: linear-gradient(145deg, color-mix(in srgb, var(--ink) 9%, var(--bg-1)), color-mix(in srgb, var(--ink) 20%, var(--bg-1)));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--ink) 7%,transparent);
 }
 :root:not([data-theme="light"]) .picon-ph[data-pigment] {
   color: color-mix(in srgb, var(--ink) 36%, white);

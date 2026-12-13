@@ -1,7 +1,7 @@
 .mkt__bar {
-  position: sticky; top: 0; z-index: var(--z-sticky); background: var(--bg-0);
+  position: sticky; top: 0; z-index: var(--z-sticky); background: color-mix(in srgb, var(--bg-1) 95%, transparent); border-radius: var(--radius-lg);
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
-  margin-block: -8px; padding-block: 9px;
+  margin-block: 2px; padding: 9px 14px; box-shadow: var(--cast);
 }
 
 .mkt__search {
@@ -110,10 +110,10 @@
 .mkt__card {
   position: relative;
   height: var(--mkt-card-h);
-  background: var(--bg-1);
+  background: var(--glass);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  box-shadow: var(--cast);
+  box-shadow: var(--panel-shadow);
   transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 
@@ -247,47 +247,17 @@
 
 /* ---------------------------------------------------------------- 详情覆盖层 */
 
-.mkt__overlay {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-drawer);
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding: var(--space-6) var(--space-4);
-  overflow-y: auto;
-  background: var(--scrim);
-}
-
 .mkt__sheet {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  width: 100%;
-  max-width: 720px;
-  margin: auto;
-  padding: var(--space-5);
-  background: var(--bg-1);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-2);
-  animation: mkt-rise var(--dur-base) var(--ease-out);
+  padding: 16px;
+  background: var(--workbench-surface);
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
 }
-
-.mkt__sheet:focus-visible {
-  outline: none;
-}
-
-@keyframes mkt-rise {
-  from {
-    opacity: 0;
-    transform: translateY(var(--travel-reveal));
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
+.mkt__sheet > * { flex: none; min-width: 0; max-width: 100%; }
 
 .mkt__sheet-head {
   display: flex;
@@ -434,31 +404,18 @@
   .mkt__cap {
     transition: none;
   }
-
-  .mkt__sheet {
-    animation: none;
-  }
 }
 
 .install.install--market { padding-block: var(--workspace-top) 24px; }
 .install__pane.mkt { --mkt-card-h: 162px; width: 100%; max-width: none; gap: 16px; }
-.mkt__heading {
-  display: grid; grid-template-columns: minmax(0,1fr) minmax(160px,285px);
-  align-items: center; gap: 10px; margin-bottom: 6px;
-}
-.mkt__heading :is(h1,h2) { font: 700 clamp(29px, 2.45vw, 42px)/1.25 var(--font-editorial); }
+.mkt__heading { display: grid; grid-template-columns: 1fr minmax(280px, 36%); gap: 18px; align-items: center; }
 .mkt--embedded .mkt__heading h2 { font-size: 23px; }
-.mkt__heading .mkt__search { width: 100%; min-width: 0; }
-.mkt__heading .mkt__input { height: 37px; background: var(--bg-1); border-color: var(--border); }
-.mkt__feature {
-  display: flex; align-items: center; min-height: clamp(100px,14vh,152px);
-  background: var(--paper-subtle); color: var(--fg-0);
-  border-radius: 17px; border: 1px solid var(--border-soft);
-}
-.mkt__feature-copy { display: flex; flex: 1; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 18px clamp(16px,2.25vw,32px); }
-.mkt__feature-copy :is(h2,h3) { font: 720 clamp(20px,2.1vw,29px)/1.22 var(--font-editorial); color: inherit; }
+.mkt__heading .mkt__search { width: min(435px,100%); min-width: 0; }
+.mkt__heading .mkt__input { height: 42px; border-radius: 24px; background: var(--glass); border-color: var(--edge); box-shadow: var(--cast); }
+.mkt__feature-copy { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; font-size: 13px; }
+.mkt__feature-copy :is(h2,h3) { font: 620 16px/1.33 var(--font-editorial); color: inherit; }
 .mkt__feature-copy p { color: var(--fg-2); }
-.mkt__feature-link.btn { background: var(--bg-1); border-color: var(--border-strong); }
+.mkt__feature-link.btn { background: var(--glass); border-color: var(--edge); border-radius: 20px; }
 @media (max-width: 720px) {
   .mkt__heading { grid-template-columns: 1fr; }
   .mkt__bar .mkt__sorts:not(.mkt__scope) { margin-inline-start: 0; }

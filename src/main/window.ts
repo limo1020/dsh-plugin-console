@@ -51,7 +51,7 @@ function resolveWindowIcon(): Electron.NativeImage | undefined {
 export function createWindow(): BrowserWindow {
   // 窗口 / 任务栏图标：跟托盘共用同一套 resources 解析（.ico 优先，见 resolveWindowIcon）
   const icon = resolveWindowIcon()
-  const mode = settings.get().appearanceMode
+  const { appearanceMode: mode, motionLevel } = settings.get()
   const theme = mode === 'system' ? (nativeTheme.shouldUseDarkColors ? 'dark' : 'light') : mode
 
   const win = new BrowserWindow({
@@ -61,7 +61,7 @@ export function createWindow(): BrowserWindow {
     minHeight: 660,
     show: false,
     icon,
-    backgroundColor: theme === 'dark' ? '#111110' : '#fbfaf8',
+    backgroundColor: theme === 'dark' ? '#0c111c' : '#f2f5fa',
     autoHideMenuBar: true,
     titleBarStyle: 'hidden',
     titleBarOverlay: false,
@@ -172,9 +172,12 @@ export function createWindow(): BrowserWindow {
   wireWindowState(win)
 
   if (devUrl) {
-    win.loadURL(devUrl)
+    const url = new URL(devUrl)
+    url.searchParams.set('theme', theme)
+    url.searchParams.set('motion', motionLevel)
+    win.loadURL(url.toString())
   } else {
-    win.loadFile(rendererFile, { query: { theme } })
+    win.loadFile(rendererFile, { query: { theme, motion: motionLevel } })
   }
 
   return win
@@ -184,8 +187,12 @@ export function installAppMenu(): void {
   // 无边框窗口靠渲染层的 titlebar 控制；这里只保留快捷键
   app.on('web-contents-created', (_e, contents) => {
     contents.on('before-input-event', (_ev, input) => {
-      if (!input.control && !input.meta) return
-      if (input.key === 'r' || input.key === 'R') contents.reload()
+      if (input.type !== 'keyDown' || input.isAutoRepeat || (!input.control && !input.meta)) return
+      // Ctrl+Shift+R refreshes the inventory in the renderer, never the whole window.
+      if (input.key.toLowerCase() === 'r' && !input.shift && !input.alt) {
+        _ev.preventDefault()
+        contents.reload()
+      }
       if (input.key === 'F12') contents.toggleDevTools()
       if (input.key === 'q') app.quit()
     })

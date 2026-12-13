@@ -1,7 +1,8 @@
+import { transitionView } from '../lib/motion'
 import { Laptop, Moon, Sun } from 'lucide-react'
 import type { Dispatch, SetStateAction } from 'react'
 import type { AppSettings, AppearanceMode, MotionLevel } from '../../../shared/types'
-import { api, toMessage } from '../api'
+import { api, isDemo, toMessage } from '../api'
 import { useConsole } from '../lib/store'
 import '../styles/appearance-settings.css'
 
@@ -17,7 +18,9 @@ const MOTIONS = [
   { value: 'off', label: '关闭' }
 ] as const
 
-export function AppearanceSettings({ draft, replaceDraft }: {
+export function AppearanceSettings({ draft, replaceDraft, sample, measure }: {
+  sample: string | null
+  measure: () => void
   draft: AppSettings
   replaceDraft: Dispatch<SetStateAction<AppSettings>>
 }) {
@@ -25,7 +28,8 @@ export function AppearanceSettings({ draft, replaceDraft }: {
   const save = async (patch: Partial<AppSettings>) => {
     try {
       const next = await api().settingsSet(patch)
-      actions.applySettings(next)
+      if (patch.appearanceMode) transitionView('theme', () => actions.applySettings(next))
+      else actions.applySettings(next)
       replaceDraft((previous) => ({ ...previous, ...patch }))
     } catch (error) {
       actions.toast('error', '外观设置保存失败', toMessage(error))
@@ -45,9 +49,7 @@ export function AppearanceSettings({ draft, replaceDraft }: {
           {MODES.map(({ mode, label, icon: Icon }) => (
             <button key={mode} type="button" className="appearance__mode" aria-pressed={draft.appearanceMode === mode}
               onClick={() => setMode(mode)}>
-              <span className={`appearance__sample appearance__sample--${mode}`} aria-hidden="true">
-                <span /><span><i /><i /><i /></span><span />
-              </span>
+              <span className={`appearance__sample appearance__sample--${mode}`} aria-hidden="true" />
               <span className="appearance__mode-label"><Icon size={15} />{label}</span>
             </button>
           ))}
@@ -72,6 +74,13 @@ export function AppearanceSettings({ draft, replaceDraft }: {
           onChange={(event) => void save({ enhanceContrast: event.target.checked })} />
         提高对比度
       </label>
+      <div className="appearance__measure">
+        <button type="button" className="btn btn--sm" disabled={sample === null} onClick={measure}>
+          {sample === null ? '测量中…' : '测量 10 秒'}
+        </button>
+        <span role="status">{sample === null ? '现在可以关掉设置，试试切页和滚动。' :
+          sample || (isDemo ? '测量当前浏览器的帧率' : '测量帧率、CPU 和内存占用')}</span>
+      </div>
     </div>
   )
 }

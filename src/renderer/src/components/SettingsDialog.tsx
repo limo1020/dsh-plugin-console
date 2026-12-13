@@ -1,25 +1,5 @@
-/**
- * SettingsDialog —— 设置弹窗（左侧分类导航 + 右侧当前类内容）。
- *
- * 两个模型，分界线是「改完要不要重启」：
- *  - 外观整组（AppearanceSettings）改一下就写盘并 dispatch，不需要点保存；
- *  - 环境 / 行为里影响安装与运行参数的字段（DSH_HOME、安装根、registry、代理、并发数）
- *    仍然走草稿 + 保存。
- *
- * 2026-11 分类导航（用户原话：「设置页做一下分类，比如说 主题等等」）：
- * 原来 AppearanceSettings + 环境 + 行为 + 清单 + 危险区整条平铺，滚到行为那段
- * 要跨过整个外观区。现在左侧竖排四类：
- *   外观    —— AppearanceSettings + 深浅模式（原「行为」组里的 theme select）
- *   环境    —— DSH_HOME / 安装根 / 重新检测 / 诊断（envFocus 信号也指到这类）
- *   安装与网络 —— registry / 代理 / 并发数 / 额外 pnpm 参数 / forceBundle
- *   常规    —— 默认 profile / 托盘开关 / 清单导出
- * 右侧只渲染当前类的内容，dialog__body 不再整条滚动（settings__pane 自己滚）。
- *
- * 数据：settingsGet() → state.settings；probeDir(dir) 做路径检测；proxyTest(input) 测代理
- * 保存：settingsSet(patch) → actions.saveSettings（成功后 refreshEnv 重拉 env 相关数据）
- * 导出：exportManifest() → main 侧弹保存对话框，成功后在按钮下面显示路径
- */
-
+import { transitionView } from '../lib/motion'
+// Appearance updates immediately. Environment and network fields stay in the draft until Save.
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Folder, Globe2, Moon, Settings2, X } from 'lucide-react'
 import type {
@@ -32,6 +12,7 @@ import type {
 import { api, toMessage } from '../api'
 import { useConsole } from '../lib/store'
 import { proxyPatchFromDraft } from '../lib/proxy-settings-form'
+import { sampleFrames } from '../lib/frame-sample'
 import { AppearanceSettings } from './AppearanceSettings'
 import { UpdateReminderSettings, WorkbenchHealth } from './WorkbenchSettings'
 import {
@@ -45,7 +26,7 @@ import {
 } from './EnvDiagnostics'
 import '../styles/settings-dialog.css'
 
-/** 设置分类键。顺序就是左侧导航的显示顺序。 */
+/** 设置分类键。顺序就是分类导航的显示顺序。 */
 type SettingsSection = 'appearance' | 'env' | 'install' | 'general'
 
 const SECTIONS = [
@@ -129,6 +110,22 @@ function formatMs(ms: number | null): string {
 
 export function SettingsDialog() {
   const { state, actions, settings } = useConsole()
+  const [sample, setSample] = useState<string | null>('')
+  const measure = async () => {
+    if (sample === null) return
+    setSample(null)
+    try {
+      // Electron reports average CPU since the preceding read.
+      const start = await api().performanceSample()
+      const frames = await sampleFrames()
+      const end = start && await api().performanceSample()
+      const resources = end ? `CPU ${end.cpu.toFixed(1)}% · 工作集合计 ${Math.round(end.workingSetKiB / 1024)} MiB` : ''
+      setSample([frames, resources].filter(Boolean).join(' · '))
+      actions.toast('info', frames, resources || undefined)
+    } catch (error) {
+      setSample('测量失败，' + toMessage(error))
+    }
+  }
   const [draft, setDraft] = useState<AppSettings>(settings)
   const [concurrency, setConcurrency] = useState(String(settings.concurrency))
   const [saving, setSaving] = useState(false)
@@ -260,7 +257,9 @@ export function SettingsDialog() {
   const onNavKey = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     let next: number
     switch (event.key) {
+      case 'ArrowLeft':
       case 'ArrowUp': next = (index + SECTIONS.length - 1) % SECTIONS.length; break
+      case 'ArrowRight':
       case 'ArrowDown': next = (index + 1) % SECTIONS.length; break
       case 'Home': next = 0; break
       case 'End': next = SECTIONS.length - 1; break
@@ -502,9 +501,6 @@ export function SettingsDialog() {
         </div>
 
         <div className="dialog__body">
-          {/* 分类导航（用户原话：「设置页做一下分类，比如说 主题等等」）：
-              左侧竖排四类，右侧只渲染当前类 —— 原来五个分组整条平铺，
-              滚到「行为」要先跨过整个外观区。 */}
           <div className="settings__layout">
             <nav className="settings__nav" aria-label="设置分类">
               {SECTIONS.map((s, index) => (
@@ -513,7 +509,7 @@ export function SettingsDialog() {
                   ref={element => { navRefs.current[index] = element }}
                   type="button"
                   className={`settings__nav-item${section === s.key ? ' is-active' : ''}`}
-                  onClick={() => setSection(s.key)}
+                  onClick={() => transitionView('preferences', () => setSection(s.key))}
                   onKeyDown={event => onNavKey(event, index)}
                   aria-current={section === s.key ? 'page' : undefined}
                   aria-controls={paneId}
@@ -532,7 +528,7 @@ export function SettingsDialog() {
               {section === 'appearance' ? (
                 <>
                   {/* 深浅模式从「行为」组挪过来：它就是外观的一部分 */}
-                  <AppearanceSettings draft={draft} replaceDraft={setDraft} />
+                  <AppearanceSettings draft={draft} replaceDraft={setDraft} sample={sample} measure={measure} />
                 </>
               ) : null}
 
@@ -842,7 +838,7 @@ export function SettingsDialog() {
               <UpdateReminderSettings />
 
               <label className="field">
-                <span className="field__label">默认 profile</span>
+                <span className="field__label">默认配置</span>
                 <select
                   className="select"
                   value={draft.defaultProfile ?? ''}
@@ -855,7 +851,7 @@ export function SettingsDialog() {
                     </option>
                   ))}
                 </select>
-                <span className="field__hint">启动时默认选中的 profile，也会写回这里。</span>
+                <span className="field__hint">下次启动时使用此配置。</span>
               </label>
 
               <div className="settings__switch-row">
@@ -881,14 +877,14 @@ export function SettingsDialog() {
                     className="btn btn--sm"
                     onClick={() => void onExport()}
                     disabled={exporting}
-                    title="把当前 profile 的插件清单导出成 JSON"
+                    title="把当前配置的插件清单导出成 JSON"
                   >
                     {exporting ? <span className="spinner spinner--sm" /> : null}
                     {exporting ? '导出中…' : '导出已装清单'}
                   </button>
                 </div>
                 <span className="field__hint">
-                  导出 profile「{state.activeProfile ?? settings.defaultProfile ?? '（未选择）'}
+                  导出配置「{state.activeProfile ?? settings.defaultProfile ?? '（未选择）'}
                   」的插件清单，之后可以在「安装插件 → 导入清单」里批量装回来。
                 </span>
 
