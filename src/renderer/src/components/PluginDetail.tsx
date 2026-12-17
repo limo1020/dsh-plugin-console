@@ -15,6 +15,8 @@ import { hasUpdateError, useConsole } from '../lib/store'
 import { PluginIcon } from './PluginIcon'
 import { PluginGallery } from './PluginGallery'
 import { pluginStatus } from './PluginRow'
+import { UpgradeBadge, upgradeVerdict } from './UpgradeCheck'
+import { loadsAfterRestart } from '../../../shared/upgrade-check'
 import VersionPicker from './VersionPicker'
 import '../styles/detail.css'
 
@@ -57,6 +59,7 @@ export function PluginDetail() {
 
   const source = describeSource(rec.sourceKind)
   const status = pluginStatus(rec)
+  const verdict = upgradeVerdict(state.upgrade, rec)
   const busy = state.op !== null
   const updatable = rec.updateAvailable && rec.installed
 
@@ -91,6 +94,7 @@ export function PluginDetail() {
             <div className="detail__meta">
               <span>{rec.builtin ? '官方内置' : source.label}</span>
               <span className={`row-status row-status--${status.tone}`}>{status.label}</span>
+              {rec.installed && <UpgradeBadge verdict={verdict} />}
               {rec.updateHeld ? <span className="row-status">批量已锁定</span> : null}
             </div>
           </div>
@@ -171,6 +175,12 @@ export function PluginDetail() {
           ) : null}
         </details>
 
+        {rec.installed && <section className="detail__section">
+          <h3>升级到 {state.upgradeTarget} · 静态检查</h3>
+          <p className="detail__desc">已安装 · 下次启动{loadsAfterRestart(rec) ? '加载' : '不加载'}</p>
+          {verdict ? verdict.reasons.map(reason =>
+            <p key={reason} className="detail__desc selectable">{reason}</p>) : <p role="status">检测中…</p>}
+        </section>}
         <details className="detail__section">
           <summary><h3>兼容性声明</h3><ChevronDown size={15} /></summary>
           <Row k="本机 DSH"><span className="mono">{state.runtime?.runtimeVersion ?? '未检测到'}</span></Row>

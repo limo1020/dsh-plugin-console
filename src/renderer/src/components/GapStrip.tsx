@@ -1,10 +1,7 @@
 import { Fragment, memo, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type PointerEvent } from 'react'
 import type { PluginRecord } from '../../../shared/types'
+import { loadsAfterRestart } from '../../../shared/upgrade-check'
 import '../styles/load-ruler.css'
-
-export function loadsAfterRestart(plugin: PluginRecord): boolean {
-  return plugin.inBundles && !plugin.disabled && !plugin.disabledInPatch
-}
 
 function slotOf(plugin: PluginRecord): number | null {
   const { bundleIndex } = plugin

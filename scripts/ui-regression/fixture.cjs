@@ -53,6 +53,11 @@ module.exports = function preview({sample,seed}, demo) {
       depCount:rows(name).length, bundleCount:rows(name).filter(p=>p.inBundles).length})),
     runtimeInfo:async () => ({nodePath:'node', pnpmPath:'pnpm', desktopVersion:'0.2.0', warnings:[]}),
     plugins:async profile => rows(profile),
+    checkUpgrade: async profile => ({
+      byId: Object.fromEntries(rows(profile).filter(row => row.installed).map(row =>
+        [row.id, {status:'unknown', reasons:['离线预览没有本机插件文件和版本声明。']}])),
+      configNotes: []
+    }),
     pluginGallery:async (_,name) => ({ok:true, name, images:[], origin:null, links:[], warnings:[], error:null}),
     pluginIcon:async () => ({ok:false}),
     windowState:async () => ({maximized:false, focused:true}),

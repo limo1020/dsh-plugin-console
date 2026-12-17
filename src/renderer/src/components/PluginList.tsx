@@ -8,6 +8,8 @@ import { EmptyState } from './EmptyState'
 import { LibraryHeader } from './LibraryHeader'
 import { LibraryToolbar } from './LibraryToolbar'
 import { PluginRow } from './PluginRow'
+import { upgradeVerdict } from './UpgradeCheck'
+import { loadsAfterRestart } from '../../../shared/upgrade-check'
 import { RecoveryOverview } from './RecoveryOverview'
 import { localPreferencesStorage } from '../lib/plugin-view-preferences'
 import { useLibraryScroll, useLibraryWindow } from '../lib/library-scroll'
@@ -39,7 +41,7 @@ export function PluginList({ searchRef }: { searchRef: Ref<HTMLInputElement> }) 
     for (const plugin of state.plugins) {
       if (!plugin.installed || plugin.builtin) continue
       installed.push(plugin)
-      if (plugin.inBundles && !plugin.disabled && !plugin.disabledInPatch) enabled++
+      if (loadsAfterRestart(plugin)) enabled++
       if (!hasUpdateTarget && plugin.profile === state.activeProfile && isUpdateTarget(plugin)) hasUpdateTarget = true
     }
     return { installed, enabled, hasUpdateTarget }
@@ -59,10 +61,11 @@ export function PluginList({ searchRef }: { searchRef: Ref<HTMLInputElement> }) 
     const start = windowed ? range.start : 0
     return (windowed ? visible.slice(start, range.end) : visible).map((rec, i) => (
       <PluginRow key={rec.id} rec={rec} index={start + i + 2} selected={state.selectedId === rec.id}
+        verdict={upgradeVerdict(state.upgrade, rec)}
         picked={picks.has(rec.name)} localOnly={state.localInventoryIcons}
         onSelect={actions.select} onTogglePick={actions.togglePick} />
     ))
-  }, [windowed, visible, range.start, range.end, state.selectedId, state.localInventoryIcons, picks, actions])
+  }, [windowed, visible, range.start, range.end, state.selectedId, state.localInventoryIcons, state.upgrade, picks, actions])
   const selected = useMemo(() => picks.size ? state.plugins.filter((p) => picks.has(p.name)) : [], [picks, state.plugins])
   const visiblePicks = useMemo(() => {
     let count = 0

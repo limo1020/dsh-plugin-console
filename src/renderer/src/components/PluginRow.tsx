@@ -5,6 +5,8 @@ import { pluginDesc } from '../lib/desc'
 import { describeSource, orDash } from '../lib/format'
 import { hasUpdateError } from '../lib/store'
 import { PluginIcon } from './PluginIcon'
+import { UpgradeBadge } from './UpgradeCheck'
+import type { UpgradeVerdict } from '../../../shared/upgrade-check'
 import '../styles/plugin-row.css'
 
 export function pluginStatus(rec: PluginRecord): { label: string; tone: string } {
@@ -18,8 +20,9 @@ export function pluginStatus(rec: PluginRecord): { label: string; tone: string }
   return { label: '未纳入', tone: 'muted' }
 }
 
-export const PluginRow = memo(function PluginRow({ rec, index, selected, picked, localOnly, onSelect, onTogglePick }: {
+export const PluginRow = memo(function PluginRow({ rec, verdict, index, selected, picked, localOnly, onSelect, onTogglePick }: {
   rec: PluginRecord
+  verdict: UpgradeVerdict | null
   index: number
   selected: boolean
   picked: boolean
@@ -68,7 +71,10 @@ export const PluginRow = memo(function PluginRow({ rec, index, selected, picked,
         </span>
       </div>
       <div role="cell" className="prow__status">
-        <span className={`row-status row-status--${status.tone}`} title={rec.brokenLink ?? rec.updateError ?? status.label}>{status.label}</span>
+        <div className="prow__labels">
+          <span className={`row-status row-status--${status.tone}`} title={rec.brokenLink ?? rec.updateError ?? status.label}>{status.label}</span>
+          {rec.installed && <UpgradeBadge verdict={verdict} />}
+        </div>
         <ChevronRight size={14} aria-hidden="true" className="prow__open-hint" />
       </div>
     </div>

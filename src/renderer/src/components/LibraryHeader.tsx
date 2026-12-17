@@ -1,6 +1,7 @@
 import { ArrowDownToLine, ArrowUpRight, Plus, RefreshCw } from 'lucide-react'
 import { useConsole } from '../lib/store'
 import { LibraryTools } from './LibraryToolbar'
+import { UpgradeCheck } from './UpgradeCheck'
 
 type HeaderProps = {
   installed: number
@@ -17,7 +18,10 @@ export function LibraryHeader({ installed, enabled, ready, updateBlocked, onUpda
   const available = ready && state.activeProfile
   return (
     <header className="library-header">
-      <h1 key={String(updates)}>{updates ? '可更新' : '插件库'}</h1>
+      <div className="library-heading">
+        <h1 key={String(updates)}>{updates ? '可更新' : '插件库'}</h1>
+        {available && <UpgradeCheck key={state.activeProfile} />}
+      </div>
       <div className="library-summary" aria-live="polite">
         {!available ? state.pluginsError ? '读取插件失败' : ready ? '尚未选择配置' : '正在读取插件…' :
           <>

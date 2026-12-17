@@ -41,6 +41,7 @@ import {
   type PluginInstallation
 } from './foreground-refresh'
 import { DEFAULT_SETTINGS } from '../../../shared/ipc'
+import type { UpgradeReport, UpgradeTarget } from '../../../shared/upgrade-check'
 /**
  * 环境类失败要给的出口（「去设置里指定安装目录」）得先把设置面板叫起来、
  * 再让面板滚到环境分组 —— 这条信号的定义在展示层那一侧（见 EnvDiagnostics 的说明）。
@@ -201,6 +202,9 @@ export interface ConsoleState {
   activeProfile: string | null
 
   plugins: PluginRecord[]
+  upgrade: UpgradeReport | null
+  upgradeTarget: UpgradeTarget
+  upgradeRevision: number
   pluginsLoading: boolean
   pluginsError: string | null
   localInventoryIcons: boolean
@@ -252,6 +256,9 @@ const INITIAL_STATE: ConsoleState = {
   profiles: [],
   activeProfile: null,
   plugins: [],
+  upgrade: null,
+  upgradeTarget: '0.3.0',
+  upgradeRevision: 0,
   pluginsLoading: false,
   pluginsError: null,
   localInventoryIcons: false,
@@ -284,6 +291,8 @@ type Action =
   | { type: 'activeProfile'; name: string | null; preferences: PluginViewPreferences }
   | { type: 'pluginsStart' }
   | { type: 'plugins'; value: PluginRecord[] }
+  | { type: 'upgradeTarget'; target: UpgradeTarget }
+  | { type: 'upgrade'; revision: number; report: UpgradeReport }
   | { type: 'pluginsPatch'; value: PluginRecord[] }
   | { type: 'foregroundPlugins'; profile: string; value: PluginRecord[]; toastId: number }
   | { type: 'updatesChecked'; value: Record<string, PluginRecord> }
@@ -534,12 +543,19 @@ export function reducer(state: ConsoleState, action: Action): ConsoleState {
       }
       return {
         ...state, ...action.preferences, filter, activeProfile: action.name, selectedId: null, picks: [],
-        plugins: [], pluginsLoading: !!action.name, pluginsError: null, localInventoryIcons: false
+        plugins: [], pluginsLoading: !!action.name, pluginsError: null, localInventoryIcons: false, upgrade: null
       }
     }
 
     case 'pluginsStart':
-      return { ...state, pluginsLoading: true, pluginsError: null }
+      return { ...state, pluginsLoading: true, pluginsError: null, upgrade: null }
+
+    case 'upgradeTarget':
+      return { ...state, upgradeTarget: action.target, upgrade: null, upgradeRevision: state.upgradeRevision + 1 }
+
+    case 'upgrade':
+      if (state.pluginsLoading || state.upgradeRevision !== action.revision) return state
+      return { ...state, upgrade: action.report }
 
     case 'plugins': {
       /* 刷新只换「清单本身」：环境、包、版本、大小全是主进程重读的，这部分必须更新。
@@ -550,6 +566,7 @@ export function reducer(state: ConsoleState, action: Action): ConsoleState {
       return {
         ...state,
         plugins: woven.plugins,
+        upgrade: null, upgradeRevision: state.upgradeRevision + 1,
         selectedId: woven.plugins.some((plugin) => plugin.id === state.selectedId) ? state.selectedId : null,
         updates: woven.updates,
         pluginsLoading: false,
@@ -569,7 +586,8 @@ export function reducer(state: ConsoleState, action: Action): ConsoleState {
       }
       const woven = weaveUpdates(next.plugins, state.updates, action.profile, true)
       const refreshed = {
-        ...state, ...woven, selectedId: next.selectedId, picks: next.picks, pluginsError: null, localInventoryIcons: true
+        ...state, ...woven, upgrade: null, upgradeRevision: state.upgradeRevision + 1,
+        selectedId: next.selectedId, picks: next.picks, pluginsError: null, localInventoryIcons: true
       }
       return reducer(refreshed, { type: 'toast', value: {
         id: action.toastId, level: 'info', title: `检测到 ${next.changed.size} 项插件改动`,
@@ -712,6 +730,7 @@ export interface ConsoleActions {
   applySettings: (next: AppSettings) => void
   selectProfile: (name: string) => Promise<void>
   loadPlugins: (profile?: string) => Promise<void>
+  checkUpgrade: (target: UpgradeTarget) => void
   checkUpdates: (names?: string[]) => Promise<void>
   updateOne: (rec: PluginRecord) => Promise<void>
   rollbackOne: (rec: PluginRecord) => void
@@ -822,6 +841,26 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const startupCheckStarted = useRef(false)
   const updateReminderSeen = useRef(new Set<string>())
   stateRef.current = state
+
+  // Only a fresh inventory or an explicit target change starts a scan. Search,
+  // scrolling, size measurements and remote update snapshots do not restart it.
+  useEffect(() => {
+    const revision = state.upgradeRevision
+    if (!activeProfile || !revision || state.pluginsLoading || state.pluginsError) return
+    let alive = true
+    const run = async () => {
+      let report: UpgradeReport
+      try {
+        report = await api().checkUpgrade(activeProfile, state.upgradeTarget)
+        if (!report?.byId) throw Error()
+      } catch {
+        report = { byId: {}, configNotes: ['本地检测未完成，请刷新插件列表后重试。'] }
+      }
+      if (alive) dispatch({ type: 'upgrade', revision, report })
+    }
+    void run()
+    return () => { alive = false }
+  }, [activeProfile, state.pluginsLoading, state.pluginsError, state.upgradeRevision, state.upgradeTarget])
 
   const confirmResolver = useRef<((ok: boolean) => void) | null>(null)
   /** 每弹一次确认框自增：异步的 onConfirm 回来时用它判断弹窗还是不是自己那一枪 */
@@ -1706,6 +1745,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       applySettings,
       selectProfile,
       loadPlugins,
+      checkUpgrade: target => dispatch({ type: 'upgradeTarget', target }),
       checkUpdates,
       updateOne,
       rollbackOne,

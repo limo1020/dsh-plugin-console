@@ -58,6 +58,7 @@ const api: DshConsoleApi = {
   runtimeInfo: () => ipcRenderer.invoke(CH.runtimeInfo) as Promise<RuntimeInfo>,
   profiles: () => ipcRenderer.invoke(CH.profiles) as Promise<ProfileSummary[]>,
   plugins: (profile, opts) => ipcRenderer.invoke(CH.plugins, profile, opts) as Promise<PluginRecord[]>,
+  checkUpgrade: (profile, target) => ipcRenderer.invoke(CH.checkUpgrade, profile, target),
 
   releaseNotes: (profile, rows) => ipcRenderer.invoke(CH.releaseNotes, profile, rows) as Promise<ReleaseNoteResult[]>,
   checkUpdates: (profile, names) =>

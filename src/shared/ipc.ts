@@ -5,6 +5,7 @@
 
 import type { StartupEvidence } from './startup-evidence'
 import type { StartupReview } from './startup-review'
+import type { UpgradeReport, UpgradeTarget } from './upgrade-check'
 import type {
   ActivityEntry,
   AppSettings,
@@ -65,6 +66,7 @@ export const CH = {
   runtimeInfo: 'api:runtime-info',
   profiles: 'api:profiles',
   plugins: 'api:plugins',
+  checkUpgrade: 'api:check-upgrade',
   checkUpdates: 'api:check-updates',
   releaseNotes: 'api:release-notes',
   registryLookup: 'api:registry-lookup',
@@ -177,6 +179,7 @@ export interface DshConsoleApi {
   runtimeInfo(): Promise<RuntimeInfo>
   profiles(): Promise<ProfileSummary[]>
   plugins(profile: string, opts?: { sizeFor?: string; sizeOnly?: boolean; strict?: boolean; withConsoleMetadata?: boolean }): Promise<PluginRecord[]>
+  checkUpgrade(profile: string, target: UpgradeTarget): Promise<UpgradeReport>
 
   releaseNotes(profile: string, rows: readonly ReleaseNoteRequest[]): Promise<ReleaseNoteResult[]>
   checkUpdates(profile: string, names?: string[]): Promise<Record<string, PluginRecord>>

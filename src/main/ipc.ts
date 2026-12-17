@@ -1,9 +1,13 @@
+/// <reference types="electron-vite/node" />
 import { app, BrowserWindow, clipboard, ipcMain, shell, dialog } from 'electron'
 import { existsSync, statSync } from 'node:fs'
 import { constants as fsConstants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { CH, EV, MAX_OP_TARGETS } from '../shared/ipc'
+import { upgradeTargets, type UpgradeReport, type UpgradeTarget } from '../shared/upgrade-check'
+import type { UpgradeJob } from './engine/upgrade-scan'
+import createUpgradeWorker from './engine/upgrade-worker?nodeWorker'
 import { MAX_STARTUP_EVIDENCE_BYTES } from '../shared/startup-evidence'
 import type { StartupReview } from '../shared/startup-review'
 import { parseStartupEvidence } from './engine/startup-evidence'
@@ -407,8 +411,11 @@ export function registerIpc(): void {
 
   handleConsoleIpc(CH.profiles, async () => inventory.listProfiles())
 
+  // Reuse the full inventory for this window. The renderer cannot supply filesystem paths.
+  const inventories = new WeakMap<Electron.WebContents, Omit<UpgradeJob, 'target'>>()
+  const scans = new WeakMap<Electron.WebContents, ReturnType<typeof createUpgradeWorker>>()
 
-  handleConsoleIpc(CH.plugins, async (_e, profile: string, opts?: unknown) => {
+  handleConsoleIpc(CH.plugins, async (event, profile: string, opts?: unknown) => {
     requireProfileName(profile)
     if (opts !== undefined && (!isRecord(opts) ||
         (opts.strict !== undefined && typeof opts.strict !== 'boolean') ||
@@ -424,6 +431,13 @@ export function registerIpc(): void {
     const withMetadata = !onlyNames && (!strict || (isRecord(opts) && opts.withConsoleMetadata === true))
     if (withMetadata) void market.localCatalog()
     const plugins = await inventory.listPluginsAtDirectory(profile, profileDir, { sizeFor, strict, onlyNames })
+    if (withMetadata && !sizeFor) {
+      inventories.set(event.sender, {
+        profileDir, home: env.getDshHome(),
+        plugins: plugins.filter(p => p.installed).map(({ id, name, installed, path, version, inBundles, disabled, disabledInPatch, bundleIndex }) =>
+          ({ id, name, installed, path: PACKAGE_NAME.test(name) ? path : null, version, inBundles, disabled, disabledInPatch, bundleIndex }))
+      })
+    }
     if (!withMetadata || !plugins.length) return plugins
     const points = new Map(readRollbackPoints(profileDir).map((p) => [p.name, p]))
     let held: ReadonlySet<string> | undefined
@@ -436,6 +450,29 @@ export function registerIpc(): void {
       }
     }
     return annotateDescriptions(plugins)
+  })
+
+  handleConsoleIpc(CH.checkUpgrade, async ({ sender }, profile: string, target: UpgradeTarget) => {
+    requireProfileName(profile)
+    const inventory = inventories.get(sender)
+    if (!inventory || inventory.profileDir !== env.getProfileDir(profile) || !upgradeTargets.includes(target)) {
+      throw Error('配置或目标版本已变化，请刷新插件列表')
+    }
+    void scans.get(sender)?.terminate()
+    const worker = createUpgradeWorker({ workerData: { ...inventory, target } })
+    scans.set(sender, worker)
+    const stop = () => { void worker.terminate() }
+    sender.once('destroyed', stop)
+    try {
+      return await new Promise<UpgradeReport>((resolve, reject) => {
+        worker.once('message', resolve)
+        worker.once('error', reject)
+        worker.once('exit', () => reject(Error('检测已中止')))
+      })
+    } finally {
+      sender.off('destroyed', stop)
+      if (scans.get(sender) === worker) scans.delete(sender)
+    }
   })
 
   /* ---------------- 更新检查 ---------------- */
